@@ -20,6 +20,7 @@ type server struct {
 	// Serialize mutating calls across the quota check and host reservation.
 	mu         sync.RWMutex
 	agents     map[string]agent
+	sockets    map[string]string
 	db         registry
 	dir, admin string
 }
@@ -246,7 +247,18 @@ func (s *server) dispatch(r *http.Request, b []byte) (any, int, error) {
 			}
 			in = req
 		}
-	case "start", "stop", "restart", "resume", "pause", "restore", "discard-snapshot":
+	case "enable-recovery", "disable-recovery", "start", "stop", "restart", "resume", "pause", "restore", "discard-snapshot":
+	case "migrate":
+		var req struct {
+			Host string `json:"host"`
+		}
+		if !decode(b, &req) || req.Host == d.Host || s.sockets[req.Host] == "" {
+			return nil, 400, errors.New("invalid migration target")
+		}
+		if !v.complete() || d.State != "running" || !strings.HasSuffix(d.Image, ".x86") || v.place(d.machine, req.Host) == "" || slices.ContainsFunc(v.Volumes, func(vol volume) bool { return vol.Attached == d.ID }) {
+			return nil, 409, errors.New("require running x86 without a volume and a compatible destination")
+		}
+		in = map[string]string{"target": s.sockets[req.Host]}
 	case "snapshot":
 		if !v.complete() {
 			return nil, 409, errors.New("inventory incomplete")

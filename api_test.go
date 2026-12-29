@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -338,6 +339,9 @@ func TestStackX86(t *testing.T) {
 	}
 	s := testServer(t)
 	s.agents["reef"] = connect("reef", sock)
+	peer := os.Getenv("SHOAL_TEST_PEER")
+	s.agents["peer"] = connect("peer", peer)
+	s.sockets = map[string]string{"peer": peer, "reef": sock}
 	token, _ := s.add(project{"pc", 2, 512, 128})
 	w := request(s, token, "POST", "instances", create{"reef", "pc", "linux", "lan", "debian.x86", "t1.x86"})
 	check(t, w, 201)
@@ -349,6 +353,63 @@ func TestStackX86(t *testing.T) {
 	waitText(t, s, token, vm, "GUEST-READY x86_64 CPUs=2")
 	check(t, request(s, token, "POST", vm+"/console", map[string]string{"text": "uname -m\r"}), 200)
 	waitText(t, s, token, vm, "uname -m\r\nx86_64")
+	post := func(op string, b any, want int) { check(t, request(s, token, "POST", vm+"/"+op, b), want) }
+	post("enable-recovery", nil, 200)
+	post("console", map[string]string{"text": "echo shoal-live >/tmp/marker; echo saved-ok\r"}, 200)
+	waitText(t, s, token, vm, "\r\nsaved-ok")
+	post("migrate", map[string]string{"host": "reef"}, 400)
+	post("migrate", map[string]string{"host": "/tmp/peer.sock"}, 400)
+	for _, node := range []string{"peer", "reef"} {
+		post("migrate", map[string]string{"host": node}, 200)
+		inv := s.scan(context.Background())
+		matches := 0
+		for _, vm := range inv.Instances {
+			if vm.ID == d.ID {
+				matches++
+				if !vm.AutoRecover || vm.Host != node || vm.State != "running" {
+					t.Fatal("wrong target or policy", vm)
+				}
+			}
+		}
+		if matches != 1 {
+			t.Fatal("domain ownership", matches)
+		}
+		post("console", map[string]string{"text": "cat /tmp/marker\r"}, 200)
+		waitText(t, s, token, vm, "\r\nshoal-live")
+	}
+	post("disable-recovery", nil, 200)
 	check(t, request(s, token, "POST", vm+"/stop", nil), 200)
 	check(t, request(s, token, "DELETE", vm, nil), 200)
+}
+
+func TestStandby(t *testing.T) {
+	d := t.TempDir()
+	open := func() *os.File {
+		f, err := os.OpenFile(d+"/.lock", os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.Close() })
+		return f
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	active, waiting := open(), open()
+	if acquire(ctx, active, false) != nil || acquire(ctx, waiting, false) == nil {
+		t.Fatal("ownership not exclusive")
+	}
+	done := make(chan error, 1)
+	go func() { done <- acquire(ctx, waiting, true) }()
+	select {
+	case <-done:
+		t.Fatal("premature takeover")
+	case <-time.After(60 * time.Millisecond):
+	}
+	active.Close()
+	if err := <-done; err != nil || ctx.Err() != nil {
+		t.Fatal("standby failed to take ownership")
+	}
+	if err := syscall.Flock(int(open().Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
+		t.Fatal("standby lost lock")
+	}
 }

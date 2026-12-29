@@ -11,6 +11,8 @@ type Volume = {
 };
 type Flavor = { cpus: number; name: string; memoryMiB: number; diskMiB: number };
 type VM = Flavor & {
+  autoRecover?: boolean;
+  desiredRunning?: boolean;
   accelerator?: string;
   id: string;
   project: string;
@@ -65,6 +67,9 @@ const states: Record<string, string> = {
   online: "在线",
 };
 const actions: Record<string, string> = {
+  migrate: "在线迁移",
+  "enable-recovery": "启用自动恢复",
+  "disable-recovery": "关闭自动恢复",
   "volume-create": "创建硬盘",
   "volume-attach": "挂载硬盘",
   "volume-detach": "卸载硬盘",
@@ -470,6 +475,10 @@ function details(d: VM) {
       attr("实例 ID", d.id) +
       attr("创建时间", dates(d.created)) +
       attr("镜像", d.image) +
+      attr(
+        "自动恢复",
+        d.autoRecover ? (d.desiredRunning ? "已启用 · 保持运行" : "已启用 · 已停机") : "已关闭",
+      ) +
       attr("处理器", d.cpus + " vCPU · " + (d.accelerator?.toUpperCase() ?? "RV32IMA")) +
       attr("宿主 / 网络", d.host + " / " + d.network) +
       attr("内存", d.memoryMiB + " MiB") +
@@ -479,7 +488,7 @@ function details(d: VM) {
     }</dl>
  ${d.error ? `<p class="error">${esc(d.error)}</p>` : ""}
  <div class="buttons">${button("console", "串口控制台", d.id, "primary", "terminal")}
- ${(on ? [d.state === "paused" ? "resume" : "pause", "restart", "stop"] : ["start", "snapshot", ...(d.snapshot ? ["restore", "discard-snapshot"] : []), "delete"]).map((a) => button(a, actions[a]!, d.id, ["delete", "stop", "discard-snapshot"].includes(a) ? "danger" : "")).join("")}</div>
+ ${button(d.autoRecover ? "disable-recovery" : "enable-recovery", d.autoRecover ? "关闭自动恢复" : "启用自动恢复", d.id)} ${d.state === "running" && d.accelerator ? button("migrate", "在线迁移", d.id) : ""} ${(on ? [d.state === "paused" ? "resume" : "pause", "restart", "stop"] : ["start", "snapshot", ...(d.snapshot ? ["restore", "discard-snapshot"] : []), "delete"]).map((a) => button(a, actions[a]!, d.id, ["delete", "stop", "discard-snapshot"].includes(a) ? "danger" : "")).join("")}</div>
  <small>关机后可创建或恢复磁盘快照。快照仅包含实例盘，不包含独立卷。</small></div>`,
   );
 }
@@ -662,6 +671,27 @@ document.addEventListener("click", (e) => {
         ),
       );
       break;
+    case "migrate": {
+      if (!d) break;
+      const nodes = data.hosts.filter((h) => h.online && h.name !== d.host && h.images?.includes(d.image));
+      if (!nodes.length) {
+        toast("没有其他已上线且含相同镜像的节点");
+        break;
+      }
+      if (volumes().some((v) => v.attachedTo === id)) {
+        toast("请先关机卸载本地卷，再启动并迁移");
+        break;
+      }
+      show(
+        "在线迁移 " + d.name,
+        form(
+          "moveForm",
+          `<input type="hidden" name="vm" value="${esc(id)}"><label>目标节点<select required name="host">${options(nodes.map((h) => h.name))}</select></label><small>仅支持同一文件系统上的同级节点。交接时会短暂停顿，已有连接可能中断。</small>`,
+          "迁移",
+        ),
+      );
+      break;
+    }
     case "details":
       if (d) details(d);
       break;
@@ -718,6 +748,11 @@ document.addEventListener("submit", (e) => {
       case "attachForm":
         await api("volumes/" + b.volume + "/attach", "POST", { instance: b.instance });
         modal.close();
+        break;
+      case "moveForm":
+        await api("instances/" + b.vm + "/migrate", "POST", { host: b.host });
+        modal.close();
+        toast("已迁移至 " + b.host);
         break;
       case "instanceForm":
         await api("instances", "POST", { project, ...b });

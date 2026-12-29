@@ -26,6 +26,8 @@ type machine struct {
 	Disk    int    `json:"diskMiB"`
 }
 type instance struct {
+	AutoRecover bool   `json:"autoRecover,omitempty"`
+	Desired     bool   `json:"desiredRunning,omitempty"`
 	Accelerator string `json:"accelerator,omitempty"`
 	machine
 	Host     string `json:"host"`

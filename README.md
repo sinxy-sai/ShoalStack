@@ -21,8 +21,8 @@ ShoalStack 是一个面向 Linux 实验环境的轻量云控制平台。使用 G
 
 ```bash
 git clone --branch feature/x86-and-data-disk https://github.com/sinxy-sai/MinnowVM.git
-git clone --branch feature/qmp-and-volumes https://github.com/sinxy-sai/ReefVirt.git
-git clone --branch feature/x86-and-volumes https://github.com/sinxy-sai/ShoalStack.git
+git clone --branch feature/live-migration-and-recovery https://github.com/sinxy-sai/ReefVirt.git
+git clone --branch feature/migration-and-failover https://github.com/sinxy-sai/ShoalStack.git
 cd ShoalStack
 make demo
 ```
@@ -114,7 +114,7 @@ SHOAL_TEST_LINUX=1 make integration
 当前版本适用于可信实验环境。仅支持单控制进程、可访问的本地 Unix 套接字与单核 RV32IMA 客机。使用前请考虑以下限制。
 
 - 项目授权限制 API 访问。客机进程与服务以同一 Linux 用户运行，未针对恶意镜像加固。请勿直接暴露到公网。
-- 没有 OpenStack API、libvirt ABI 或 QEMU 参数兼容保证，暂未实现 分布式存储、跨节点网络及热迁移。
+- 没有 OpenStack API、libvirt ABI 或 QEMU 参数兼容保证，暂未实现分布式存储和跨节点网络。
 - 关机和重启会强制结束进程，快照仅保留数据盘。应用需在操作前完成写入。磁盘配额按逻辑容量统计，管理员需另行监控宿主机的物理剩余空间。
 
 ### 节点与快照操作
@@ -132,3 +132,11 @@ SHOAL_TEST_LINUX=1 make integration
 - POST /api/v1/volumes 接受 `{"name":"data","project":"default","host":"reef-01","diskMiB":16}`。
 - POST /api/v1/volumes/{id}/attach 或 detach 接受 `{"instance":"vm-..."}`。
 - GET /api/v1/overview 返回 volumes。DELETE /api/v1/volumes/{id} 永久删除未挂载卷。
+
+### 迁移、自动恢复和控制进程主备
+
+使用 `SHOAL_TWO_NODES=1 TEST_QEMU=/usr/bin/qemu-system-x86_64 make demo` 可在本机拉起两个代理。实例详情提供恢复策略和迁移入口，也可向 /api/v1/instances/{id}/migrate POST `{"host":"reef-02"}`。控制面只接受已配置的节点名称。迁移限同一文件系统内的同级代理目录，需兼容的 QEMU、相同镜像、相同加速器和运行中的 x86 客机。先卸载节点本地卷。交接时短暂停机，不保留旧串口历史及已有转发连接。
+
+对实例 POST enable-recovery 或 disable-recovery，选择是否在代理重启或客机进程异常退出后从磁盘重启。主动关机不会被拉起。在线迁移保留内存，与崩溃重启不同。
+
+在同一台 Linux 主机上可用相同的 -state、-host 和 -listen 参数启动两个控制进程，第二个附加 `-standby`。备进程等待独占锁，接管时重新加载项目和令牌，并绑定原地址。两个都加 -standby 时由先拿到锁的进程接管。仅防单个进程失效，不提供跨机器仲裁、磁盘复制和宿主故障容灾。make integration 会终止临时主进程并验证原项目令牌能通过备进程继续使用。
