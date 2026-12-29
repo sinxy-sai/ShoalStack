@@ -30,6 +30,7 @@ type overview struct {
 	Events   []event   `json:"events"`
 }
 type create struct {
+	Host    string `json:"host,omitempty"`
 	Project string `json:"project"`
 	Name    string `json:"name"`
 	Network string `json:"network"`
@@ -89,7 +90,7 @@ func (s *server) launch(ctx context.Context, v inventory, c create) (instance, e
 	if err := p.allows(v, m, false); err != nil {
 		return out, err
 	}
-	dest := v.place(m)
+	dest := v.place(m, c.Host)
 	if dest == "" {
 		return out, errors.New("no available host with this image and capacity")
 	}
@@ -98,6 +99,10 @@ func (s *server) launch(ctx context.Context, v inventory, c create) (instance, e
 		return out, err
 	}
 	if err := a.call(ctx, "POST", "domains/"+m.ID+"/start", nil, &out); err != nil {
+		var refusal rejected
+		if !errors.As(err, &refusal) {
+			return out, fmt.Errorf("start unconfirmed, inspect %s on %s: %w", m.ID, dest, err)
+		}
 		// Only remove the new definition. The host refuses to delete a live guest.
 		cleanup, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
@@ -232,7 +237,7 @@ func (s *server) dispatch(r *http.Request, b []byte) (any, int, error) {
 			}
 			in = req
 		}
-	case "start", "stop", "restart", "resume", "pause", "restore":
+	case "start", "stop", "restart", "resume", "pause", "restore", "discard-snapshot":
 	case "snapshot":
 		if !v.complete() {
 			return nil, 409, errors.New("inventory incomplete")

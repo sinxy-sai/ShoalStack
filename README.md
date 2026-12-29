@@ -17,12 +17,12 @@ ShoalStack 是一个面向 Linux 实验环境的轻量云控制平台。使用 G
 
 本仓库采用 Git SHA-256 对象格式，请使用支持此格式的新版 Git（已验证 Git 2.56.1）。宿主要求为小端 Linux、Go 1.23 或更新版本、支持 C++20 的编译器、GNU Make、Bash、Node.js 22 和 npm。推荐以普通用户运行。首次编译前端需要访问 npm。本地演示使用 Unix 套接字和回环地址。
 
-三个项目放在同一目录。首次 PR 合并之前，以下命令可直接获取功能分支。合并后可省略 `--branch feature/first-release`。
+三个项目放在同一目录。增量 PR 合并之前，以下命令可直接获取功能分支。合并后可省略各自的分支参数。
 
 ```bash
-git clone --branch feature/first-release https://github.com/sinxy-sai/MinnowVM.git
-git clone --branch feature/first-release https://github.com/sinxy-sai/ReefVirt.git
-git clone --branch feature/first-release https://github.com/sinxy-sai/ShoalStack.git
+git clone --branch fix/control-and-clock https://github.com/sinxy-sai/MinnowVM.git
+git clone --branch fix/guest-lifecycle-and-snapshots https://github.com/sinxy-sai/ReefVirt.git
+git clone --branch feat/host-placement-and-snapshot-reclaim https://github.com/sinxy-sai/ShoalStack.git
 cd ShoalStack
 make demo
 ```
@@ -60,7 +60,7 @@ make linux
 | [ReefVirt](https://github.com/sinxy-sai/ReefVirt) | 每个节点管理一个私有 Unix 套接字、虚拟机定义、进程、端口、原始数据盘和离线快照 |
 | [MinnowVM](https://github.com/sinxy-sai/MinnowVM) | 在用户态解释单核 RV32IMA 指令，模拟 UART、CLINT、数据盘与数据报网卡，生成启动设备树 |
 
-平台按镜像、可用运行槽位、空闲内存及磁盘过滤节点，再选择分配后内存占用比例最低的节点。节点状态并发读取，创建请求在单控制进程内串行预留资源。启动失败时尝试移除本次新建的定义，ReefVirt 拒绝移除活动实例。节点离线时仍可查看在线节点，平台暂停创建与快照操作，避免漏算配额。
+平台按镜像、可用运行槽位、空闲内存及磁盘过滤节点，再选择分配后内存占用比例最低的节点。节点状态并发读取，创建请求在单控制进程内串行预留资源。节点明确拒绝启动时尝试移除本次新建的定义，未得到确定回复时保留数据盘供核查，ReefVirt 拒绝移除活动实例。节点离线时仍可查看在线节点，平台暂停创建与快照操作，避免漏算配额。
 
 每个定义占用一份项目实例和内存配额，关机后仍计入。每张快照占用一份完整的磁盘额度。宿主只为运行和暂停的实例保留计算容量。每台客机固定 1 vCPU。
 
@@ -95,7 +95,7 @@ curl -fsS -H "Authorization: Bearer $key" -H 'Content-Type: application/json' \
 | `DELETE /projects/{name}` | 删除空项目 |
 | `PUT /images/{host}/{name}` | 管理员以原始文件内容上传镜像，指定 Content-Length，返回摘要，拒绝同名覆盖 |
 | `POST /instances` | 创建并启动实例，返回 ID。客机就绪以串口输出为准 |
-| `POST /instances/{id}/{action}` | `start`、`pause`、`resume`、`restart`、`stop`、`snapshot`、`restore` |
+| `POST /instances/{id}/{action}` | `start`、`pause`、`resume`、`restart`、`stop`、`snapshot`、`restore`、`discard-snapshot` |
 | `GET /instances/{id}/console` | 读取最后 64 KiB 串口输出 |
 | `POST /instances/{id}/console` | 发送一次输入，例如 `{"text":"uname -a\r"}` |
 | `DELETE /instances/{id}` | 仅删除非活动实例，连同其磁盘和快照 |
@@ -116,3 +116,9 @@ SHOAL_TEST_LINUX=1 make integration
 - 项目授权限制 API 访问。客机进程与服务以同一 Linux 用户运行，未针对恶意镜像加固。请勿直接暴露到公网。
 - 没有 OpenStack API、libvirt ABI 或 QEMU 参数兼容保证，暂未实现 x86、分布式存储、跨节点网络及热迁移。
 - 关机和重启会强制结束进程，快照仅保留数据盘。应用需在操作前完成写入。磁盘配额按逻辑容量统计，管理员需另行监控宿主机的物理剩余空间。
+
+### 节点与快照操作
+
+创建请求可以传入 `"host":"reef-01"`，只使用指定节点。节点不可用、容量不足或缺少镜像时会拒绝请求。省略该字段或使用空字符串沿用自动调度。页面按项目、节点和网络名分别统计网络，点击「在此网络创建」可直接选择相同节点和网络。
+
+实例关机后可在详情里选择「删除快照」，对应 `POST /api/v1/instances/{id}/discard-snapshot`。该操作删除快照并释放相应项目和节点额度，不删除实例或当前磁盘。需要 ReefVirt 的快照回收接口和 MinnowVM 0.2 的启动握手。若没有收到确定的启动回复，请按错误消息中的节点与 ID 检查现有资源。

@@ -62,6 +62,7 @@ const actions: Record<string, string> = {
   restart: "强制重启",
   snapshot: "创建快照",
   restore: "恢复快照",
+  "discard-snapshot": "删除快照",
   delete: "删除实例",
   create: "创建实例",
   project: "创建项目",
@@ -299,14 +300,16 @@ function renderTable() {
     case "network":
       table(
         "项目内虚拟交换网络",
-        ["网络名称", "实例", "发送", "接收"],
-        Array.from(new Set(items.map((i) => i.network))).map((n) => {
-          const vm = items.filter((i) => i.network === n);
+        ["网络名称", "计算节点", "实例", "发送", "接收", "操作"],
+        Array.from(new Map(items.map((i) => [i.host + "/" + i.network, i])).values()).map((member) => {
+          const vm = items.filter((i) => i.network === member.network && i.host === member.host);
           return [
-            pill(n),
+            pill(member.network),
+            esc(member.host),
             esc(vm.map((i) => i.name).join(", ")),
             vm.reduce((s, d) => s + d.txBytes, 0) + " B",
             vm.reduce((s, d) => s + d.rxBytes, 0) + " B",
+            button("neighbor", "在此网络创建", member.id, "link"),
           ];
         }),
         "创建云主机时可指定网络名",
@@ -368,7 +371,7 @@ const field = (title: string, name: string, defaultValue = "", type = "text") =>
   `<label>${title}<input required name="${name}" value="${esc(defaultValue)}" ${type === "text" ? 'maxlength="40" pattern="[a-zA-Z0-9][a-zA-Z0-9_\\-]{0,39}"' : 'type="number" min="1"'}></label>`;
 const form = (name: string, children: string, submit: string) =>
   `<form id="${name}">${children}<div class="buttons">${button("close", "取消")}<button class="primary">${submit}</button></div></form>`;
-function createInstance(image: string) {
+function createInstance(image: string, neighbor?: VM) {
   const nets = Array.from(new Set(["default", ...items.map((d) => d.network)]));
   if (!images.length) {
     toast("请先在 ReefVirt 镜像目录里添加 .bin 或 .linux 镜像");
@@ -382,13 +385,31 @@ function createInstance(image: string) {
         field("实例名称", "name") +
         `<label>启动镜像<select id="image" name="image">${options(images)}</select></label>
   <label>实例规格<select name="flavor">${data.flavors.map((f) => `<option value="${esc(f.name)}" ${f.memoryMiB === 64 ? "selected" : ""}>${esc(f.name)} · 1 vCPU / ${f.memoryMiB} MiB 内存 / ${f.diskMiB} MiB 磁盘</option>`).join("")}</select></label>` +
-        field("虚拟网络", "network", "default").replace("<input", "<input list='nets'") +
+        `<label>计算节点<select id="node" name="host"></select></label>` +
+        field("虚拟网络", "network", neighbor?.network ?? "default").replace("<input", "<input list='nets'") +
         `<datalist id="nets">${options(nets)}</datalist>
   <small>相同项目、节点及网络名的实例可互发数据帧。仅运行你信任的镜像。</small>`,
       "创建并启动",
     ),
   );
-  if (image) $<HTMLSelectElement>("image").value = image;
+  const source = $<HTMLSelectElement>("image"),
+    node = $<HTMLSelectElement>("node");
+  if (neighbor) {
+    node.innerHTML = options([neighbor.host]);
+    source.innerHTML = options(data.hosts.find((h) => h.name === neighbor.host)?.images ?? []);
+    source.required = true;
+    if (Array.from(source.options).some((o) => o.value === neighbor.image)) source.value = neighbor.image;
+    return;
+  }
+  if (image) source.value = image;
+  function choices() {
+    const preferred = node.value;
+    const hosts = data.hosts.filter((h) => h.online && h.images?.includes(source.value)).map((h) => h.name);
+    node.innerHTML = '<option value="">自动调度</option>' + options(hosts);
+    if (hosts.includes(preferred)) node.value = preferred;
+  }
+  source.addEventListener("change", choices);
+  choices();
 }
 
 function details(d: VM) {
@@ -408,7 +429,7 @@ function details(d: VM) {
     }</dl>
  ${d.error ? `<p class="error">${esc(d.error)}</p>` : ""}
  <div class="buttons">${button("console", "串口控制台", d.id, "primary", "terminal")}
- ${(on ? [d.state === "paused" ? "resume" : "pause", "restart", "stop"] : ["start", "snapshot", ...(d.snapshot ? ["restore"] : []), "delete"]).map((a) => button(a, actions[a]!, d.id, ["delete", "stop"].includes(a) ? "danger" : "")).join("")}</div>
+ ${(on ? [d.state === "paused" ? "resume" : "pause", "restart", "stop"] : ["start", "snapshot", ...(d.snapshot ? ["restore", "discard-snapshot"] : []), "delete"]).map((a) => button(a, actions[a]!, d.id, ["delete", "stop", "discard-snapshot"].includes(a) ? "danger" : "")).join("")}</div>
  <small>关机后可创建或恢复磁盘快照。快照仅包含数据盘。</small></div>`,
   );
 }
@@ -468,6 +489,7 @@ async function act(op: string, id: string) {
   const warnings: Record<string, string> = {
     delete: "这将同时永久删除磁盘和快照。",
     restore: "当前磁盘内容会被快照覆盖。",
+    "discard-snapshot": "仅删除已保存的快照，保留当前磁盘并释放对应配额。",
     snapshot: "已有的快照将被覆盖。",
     remove: "仅能删除空项目，访问令牌会失效。",
     rotate: "旧访问令牌将立即失效。",
@@ -522,6 +544,9 @@ document.addEventListener("click", (e) => {
       break;
     case "new":
       createInstance(id);
+      break;
+    case "neighbor":
+      if (d) createInstance("", d);
       break;
     case "upload":
       show(

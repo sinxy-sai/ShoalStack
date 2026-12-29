@@ -64,6 +64,10 @@ type agent struct {
 	http *http.Client
 }
 
+// A rejected start is different from a lost reply: a timed-out guest may
+// have run and saved data before the control plane regained contact.
+type rejected struct{ error }
+
 func connect(name, sock string) agent {
 	return agent{name, &http.Client{Timeout: 45 * time.Second, Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -94,6 +98,9 @@ func (a agent) call(ctx context.Context, method, path string, input, output any)
 	if res.StatusCode >= 300 {
 		var e struct{ Error string }
 		if dec.Decode(&e) == nil && e.Error != "" {
+			if res.StatusCode == http.StatusConflict {
+				return rejected{errors.New(e.Error)}
+			}
 			return errors.New(e.Error)
 		}
 		return fmt.Errorf("host rejected request (%d)", res.StatusCode)
@@ -152,11 +159,14 @@ func (v inventory) complete() bool {
 	}
 	return len(v.Hosts) > 0
 }
-func (v inventory) place(m machine) string {
+func (v inventory) place(m machine, requested string) string {
 	// Choose the lowest projected RAM utilization after filtering hard limits.
 	var best string
 	score := 2.0
 	for _, h := range v.Hosts {
+		if requested != "" && requested != h.Name {
+			continue
+		}
 		if !h.Online || h.Slots <= h.UsedSlots || h.Memory-h.UsedRAM < m.Memory || h.Storage-h.UsedDisk < m.Disk {
 			continue
 		}

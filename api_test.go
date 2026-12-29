@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -73,15 +74,21 @@ func TestPlacement(t *testing.T) {
 	b.UsedRAM = 16
 	v := inventory{Hosts: []host{a, b}}
 	m := machine{Image: "demo.bin", Disk: 16, Memory: 64}
-	if v.place(m) != "b" {
+	if v.place(m, "a") != "a" || v.place(m, "missing") != "" {
+		t.Fatal("explicit placement ignored")
+	}
+	if v.place(m, "") != "b" {
 		t.Fatal("did not choose least loaded host")
 	}
 	v.Hosts[1].UsedSlots = 4
-	if v.place(m) != "a" {
+	if v.place(m, "b") != "" {
+		t.Fatal("pinned request fell back to another node")
+	}
+	if v.place(m, "") != "a" {
 		t.Fatal("slot filter")
 	}
 	v.Hosts[0].Images = nil
-	if v.place(m) != "" {
+	if v.place(m, "") != "" {
 		t.Fatal("image filter")
 	}
 	v.Hosts[1].Online = false
@@ -106,7 +113,7 @@ func TestCleanupOnStartFailure(t *testing.T) {
 		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
 	s.agents["a"] = agent{"a", &http.Client{Transport: tr}}
-	check(t, request(s, s.admin, "POST", "instances", create{"default", "demo", "net", "demo.bin", "t1.nano"}), 409)
+	check(t, request(s, s.admin, "POST", "instances", create{"", "default", "demo", "net", "demo.bin", "t1.nano"}), 409)
 	if !strings.HasPrefix(deleted, "/v1/domains/vm-") {
 		t.Fatal("orphaned definition")
 	}
@@ -143,7 +150,7 @@ func TestQuotaConcurrency(t *testing.T) {
 	results := make(chan int, 2)
 	for _, id := range []string{"one", "two"} {
 		go func() {
-			results <- request(s, key, "POST", "instances", create{"blue", id, "net", "demo.bin", "t1.small"}).Code
+			results <- request(s, key, "POST", "instances", create{"", "blue", id, "net", "demo.bin", "t1.small"}).Code
 		}()
 	}
 	a, b := <-results, <-results
@@ -170,10 +177,10 @@ func TestStack(t *testing.T) {
 		t.Fatal(err)
 	}
 	createVM := func(name, image string) string {
-		w := request(s, token, "POST", "instances", create{"test", name, "lan", image, "t1.small"})
+		w := request(s, token, "POST", "instances", create{"reef", "test", name, "lan", image, "t1.small"})
 		check(t, w, 201)
 		var d instance
-		if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil || d.ID == "" {
+		if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil || d.ID == "" || d.Host != "reef" {
 			t.Fatal("no domain id")
 		}
 		return "instances/" + d.ID
@@ -194,6 +201,7 @@ func TestStack(t *testing.T) {
 	}
 	check(t, request(s, token, "POST", vm+"/console", map[string]string{"text": "after-#"}), 200)
 	waitText(t, s, token, vm, "after-2")
+	check(t, request(s, token, "POST", vm+"/discard-snapshot", nil), 409)
 	if os.Getenv("SHOAL_TEST_LINUX") != "" {
 		linux := createVM("linux", "linux-6_1.linux")
 		waitText(t, s, token, linux, "~ #")
@@ -201,6 +209,9 @@ func TestStack(t *testing.T) {
 		waitText(t, s, token, linux, "riscv32 GNU/Linux")
 	}
 	check(t, request(s, token, "POST", vm+"/stop", nil), 200)
+	check(t, request(s, other, "POST", vm+"/discard-snapshot", nil), 404)
+	check(t, request(s, token, "POST", vm+"/discard-snapshot", nil), 200)
+	check(t, request(s, token, "POST", vm+"/restore", nil), 409)
 	check(t, request(s, token, "DELETE", vm, nil), 200)
 	check(t, request(s, token, "GET", vm+"/console", nil), 404)
 }
@@ -249,5 +260,24 @@ func TestImageImport(t *testing.T) {
 		w := httptest.NewRecorder()
 		s.routes().ServeHTTP(w, r)
 		check(t, w, test.status)
+	}
+}
+
+func TestUnconfirmedStartPreservesDisk(t *testing.T) {
+	s := testServer(t)
+	tr := transport(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.Method == "DELETE":
+			t.Fatal("lost start reply must never destroy a disk")
+		case strings.HasSuffix(r.URL.Path, "/start"):
+			return nil, io.ErrUnexpectedEOF
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+	})
+	s.agents["node"] = agent{"node", &http.Client{Transport: tr}}
+	v := inventory{Hosts: []host{{Name: "node", Online: true, Slots: 1, Memory: 32, Storage: 10, Images: []string{"test.bin"}}}}
+	_, err := s.launch(context.Background(), v, create{"node", "default", "vm", "net", "test.bin", "t1.nano"})
+	if err == nil || !strings.Contains(err.Error(), "inspect vm-") {
+		t.Fatal("missing recovery ID", err)
 	}
 }
