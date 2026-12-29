@@ -20,9 +20,9 @@ ShoalStack 是一个面向 Linux 实验环境的轻量云控制平台。使用 G
 三个项目放在同一目录。增量 PR 合并之前，以下命令可直接获取功能分支。合并后可省略各自的分支参数。
 
 ```bash
-git clone --branch fix/control-and-clock https://github.com/sinxy-sai/MinnowVM.git
-git clone --branch fix/guest-lifecycle-and-snapshots https://github.com/sinxy-sai/ReefVirt.git
-git clone --branch feat/host-placement-and-snapshot-reclaim https://github.com/sinxy-sai/ShoalStack.git
+git clone --branch feature/x86-and-data-disk https://github.com/sinxy-sai/MinnowVM.git
+git clone --branch feature/qmp-and-volumes https://github.com/sinxy-sai/ReefVirt.git
+git clone --branch feature/x86-and-volumes https://github.com/sinxy-sai/ShoalStack.git
 cd ShoalStack
 make demo
 ```
@@ -114,11 +114,21 @@ SHOAL_TEST_LINUX=1 make integration
 当前版本适用于可信实验环境。仅支持单控制进程、可访问的本地 Unix 套接字与单核 RV32IMA 客机。使用前请考虑以下限制。
 
 - 项目授权限制 API 访问。客机进程与服务以同一 Linux 用户运行，未针对恶意镜像加固。请勿直接暴露到公网。
-- 没有 OpenStack API、libvirt ABI 或 QEMU 参数兼容保证，暂未实现 x86、分布式存储、跨节点网络及热迁移。
+- 没有 OpenStack API、libvirt ABI 或 QEMU 参数兼容保证，暂未实现 分布式存储、跨节点网络及热迁移。
 - 关机和重启会强制结束进程，快照仅保留数据盘。应用需在操作前完成写入。磁盘配额按逻辑容量统计，管理员需另行监控宿主机的物理剩余空间。
 
 ### 节点与快照操作
 
 创建请求可以传入 `"host":"reef-01"`，只使用指定节点。节点不可用、容量不足或缺少镜像时会拒绝请求。省略该字段或使用空字符串沿用自动调度。页面按项目、节点和网络名分别统计网络，点击「在此网络创建」可直接选择相同节点和网络。
 
-实例关机后可在详情里选择「删除快照」，对应 `POST /api/v1/instances/{id}/discard-snapshot`。该操作删除快照并释放相应项目和节点额度，不删除实例或当前磁盘。需要 ReefVirt 的快照回收接口和 MinnowVM 0.2 的启动握手。若没有收到确定的启动回复，请按错误消息中的节点与 ID 检查现有资源。
+实例关机后可在详情里选择「删除快照」，对应 `POST /api/v1/instances/{id}/discard-snapshot`。该操作删除快照并释放相应项目和节点额度，不删除实例或当前磁盘。需要 ReefVirt 的快照回收接口和 MinnowVM 0.3 的启动握手。若没有收到确定的启动回复，请按错误消息中的节点与 ID 检查现有资源。
+
+### x86 Linux 和可换挂云硬盘
+
+节点传入 `-qemu /usr/bin/qemu-system-x86_64` 后可导入同名 .x86 内核与 .initrd，控制台会自动选择 2 核、256 MiB 的 t1.x86。用 MinnowVM 的 scripts/x86-images.sh 生成镜像到 state/images 后可用 `TEST_QEMU=/usr/bin/qemu-system-x86_64 make demo`。测试可另指定 `X86_IMAGES=/绝对路径/images` 并改用 make integration。x86 使用 QEMU 的 MMU、VirtIO 网卡与块设备，默认优先 KVM，失败回退 TCG。
+
+在「云硬盘」创建按节点存放的独立卷。仅同项目、同计算节点的关机实例可挂载或卸载，每台一块。卷按容量计入配额，独立保留，实例快照只保存实例盘。切换实例前须先让客机刷盘，再关机、卸载。
+
+- POST /api/v1/volumes 接受 `{"name":"data","project":"default","host":"reef-01","diskMiB":16}`。
+- POST /api/v1/volumes/{id}/attach 或 detach 接受 `{"instance":"vm-..."}`。
+- GET /api/v1/overview 返回 volumes。DELETE /api/v1/volumes/{id} 永久删除未挂载卷。

@@ -1,8 +1,17 @@
 import { icon } from "./icons.js";
 
 type Project = { name: string; limit: number; memoryMiB: number; storageMiB: number };
-type Flavor = { name: string; memoryMiB: number; diskMiB: number };
+type Volume = {
+  id: string;
+  name: string;
+  project: string;
+  host: string;
+  diskMiB: number;
+  attachedTo?: string;
+};
+type Flavor = { cpus: number; name: string; memoryMiB: number; diskMiB: number };
 type VM = Flavor & {
+  accelerator?: string;
   id: string;
   project: string;
   host: string;
@@ -29,6 +38,7 @@ type Host = {
   usedDiskMiB: number;
 };
 type Overview = {
+  volumes: Volume[];
   admin: boolean;
   projects: Project[];
   instances: VM[];
@@ -55,6 +65,10 @@ const states: Record<string, string> = {
   online: "在线",
 };
 const actions: Record<string, string> = {
+  "volume-create": "创建硬盘",
+  "volume-attach": "挂载硬盘",
+  "volume-detach": "卸载硬盘",
+  "volume-delete": "删除硬盘",
   start: "启动",
   stop: "强制关机",
   pause: "暂停",
@@ -170,6 +184,9 @@ async function refresh() {
 function stat(glyph: string, title: string, used: number, quota: number, unit: string) {
   return `<article><div>${icon(glyph)}${title}</div><strong>${used}</strong><span> / ${quota} ${unit}</span><progress max="${quota}" value="${used}"></progress></article>`;
 }
+function volumes() {
+  return data.volumes.filter((v) => v.project === project);
+}
 function draw() {
   const nav = Object.entries(pages)
     .map(([key, title]) => {
@@ -196,17 +213,25 @@ function draw() {
   $("primary").innerHTML =
     page === "instances"
       ? button("new", "创建实例", "", "primary", "plus")
-      : page === "project" && data.admin
-        ? button("add", "创建项目", "", "primary", "plus")
-        : page === "image" && data.admin
-          ? button("upload", "导入镜像", "", "primary", "plus")
-          : "";
+      : page === "disk"
+        ? button("newVolume", "创建云硬盘", "", "primary", "plus")
+        : page === "project" && data.admin
+          ? button("add", "创建项目", "", "primary", "plus")
+          : page === "image" && data.admin
+            ? button("upload", "导入镜像", "", "primary", "plus")
+            : "";
   const p = data.projects.find((p) => p.name === project)!;
   const sum = (f: (d: VM) => number) => items.reduce((s, d) => s + f(d), 0);
   $("stats").hidden = page !== "instances";
   $("stats").innerHTML =
     stat("instances", "实例配额", items.length, p.limit, "台") +
-    stat("cpu", "运行 vCPU", items.filter((d) => d.state === "running").length, p.limit, "核") +
+    stat(
+      "cpu",
+      "运行 vCPU",
+      sum((d) => (d.state === "running" ? d.cpus : 0)),
+      sum((d) => d.cpus),
+      "核",
+    ) +
     stat(
       "ram",
       "已分配内存",
@@ -217,7 +242,7 @@ function draw() {
     stat(
       "disk",
       "硬盘与快照",
-      sum((d) => d.diskMiB * (d.snapshot ? 2 : 1)),
+      sum((d) => d.diskMiB * (d.snapshot ? 2 : 1)) + volumes().reduce((s, v) => s + v.diskMiB, 0),
       p.storageMiB,
       "MiB",
     );
@@ -250,7 +275,7 @@ function renderTable() {
           button("details", d.name, d.id, "link") + `<code>${esc(d.id)}</code>`,
           status(d.state),
           esc(d.image),
-          `1 核 · ${d.memoryMiB} MiB<small>${d.diskMiB} MiB 磁盘</small>`,
+          `${d.cpus} 核 · ${d.memoryMiB} MiB<small>${d.diskMiB} MiB 磁盘</small>`,
           pill(d.network),
           esc(d.host),
           button("console", "串口控制台", d.id, "icon", "terminal") +
@@ -266,16 +291,29 @@ function renderTable() {
       break;
     case "disk":
       table(
-        "实例磁盘",
-        ["所属实例", "容量", "格式", "快照", "操作"],
-        items.map((d) => [
-          esc(d.name),
-          d.diskMiB + " MiB",
-          "Raw · 512 B",
-          d.snapshot ? "已保存" : "无",
-          button("details", "管理", d.id, "link"),
-        ]),
-        "创建云主机时将自动分配磁盘",
+        "云硬盘与实例磁盘",
+        ["名称", "类型", "容量", "节点", "挂载实例", "操作"],
+        [
+          ...volumes().map((v) => [
+            esc(v.name) + "<code>" + esc(v.id) + "</code>",
+            "独立卷",
+            v.diskMiB + " MiB",
+            esc(v.host),
+            esc(items.find((d) => d.id === v.attachedTo)?.name ?? "未挂载"),
+            v.attachedTo
+              ? button("detach", "卸载", v.id, "link")
+              : button("attach", "挂载", v.id, "link") + button("dropVolume", "删除", v.id, "link danger"),
+          ]),
+          ...items.map((d) => [
+            esc(d.name) + "-root",
+            d.snapshot ? "实例盘 · 已快照" : "实例盘",
+            d.diskMiB + " MiB",
+            esc(d.host),
+            esc(d.name),
+            button("details", "管理", d.id, "link"),
+          ]),
+        ],
+        "可创建独立卷并挂载到同节点的关机实例",
       );
       break;
     case "image":
@@ -284,8 +322,12 @@ function renderTable() {
         ["镜像名称", "架构", "引导方式", "可用节点", "操作"],
         images.map((name) => [
           esc(name),
-          "RV32IMA",
-          name.endsWith(".linux") ? "Linux NOMMU · shell" : "裸机 / 原始镜像",
+          name.endsWith(".x86") ? "x86_64" : "RV32IMA",
+          name.endsWith(".x86")
+            ? "Linux · initrd"
+            : name.endsWith(".linux")
+              ? "Linux NOMMU · shell"
+              : "裸机 / 原始镜像",
           esc(
             data.hosts
               .filter((h) => h.images?.includes(name))
@@ -294,7 +336,7 @@ function renderTable() {
           ),
           button("new", "启动实例", name, "link"),
         ]),
-        "请在计算节点的镜像目录中添加 .bin 或 .linux 文件",
+        "请在计算节点的镜像目录中添加 .bin、.linux 或配对的 .x86 和 .initrd 文件",
       );
       break;
     case "network":
@@ -374,7 +416,7 @@ const form = (name: string, children: string, submit: string) =>
 function createInstance(image: string, neighbor?: VM) {
   const nets = Array.from(new Set(["default", ...items.map((d) => d.network)]));
   if (!images.length) {
-    toast("请先在 ReefVirt 镜像目录里添加 .bin 或 .linux 镜像");
+    toast("请先在 ReefVirt 镜像目录里添加 .bin、.linux 或配对的 .x86 和 .initrd 镜像");
     return;
   }
   show(
@@ -384,7 +426,7 @@ function createInstance(image: string, neighbor?: VM) {
       `<p>项目 · ${esc(project)}</p>` +
         field("实例名称", "name") +
         `<label>启动镜像<select id="image" name="image">${options(images)}</select></label>
-  <label>实例规格<select name="flavor">${data.flavors.map((f) => `<option value="${esc(f.name)}" ${f.memoryMiB === 64 ? "selected" : ""}>${esc(f.name)} · 1 vCPU / ${f.memoryMiB} MiB 内存 / ${f.diskMiB} MiB 磁盘</option>`).join("")}</select></label>` +
+  <label>实例规格<select required id="flavor" name="flavor"></select></label>` +
         `<label>计算节点<select id="node" name="host"></select></label>` +
         field("虚拟网络", "network", neighbor?.network ?? "default").replace("<input", "<input list='nets'") +
         `<datalist id="nets">${options(nets)}</datalist>
@@ -399,10 +441,17 @@ function createInstance(image: string, neighbor?: VM) {
     source.innerHTML = options(data.hosts.find((h) => h.name === neighbor.host)?.images ?? []);
     source.required = true;
     if (Array.from(source.options).some((o) => o.value === neighbor.image)) source.value = neighbor.image;
-    return;
   }
   if (image) source.value = image;
   function choices() {
+    $("flavor").innerHTML = data.flavors
+      .filter((f) => (f.name === "t1.x86") === source.value.endsWith(".x86"))
+      .map(
+        (f) =>
+          `<option value="${esc(f.name)}" ${f.memoryMiB === 64 ? "selected" : ""}>${esc(f.name)} · ${f.cpus} vCPU / ${f.memoryMiB} MiB 内存 / ${f.diskMiB} MiB 磁盘</option>`,
+      )
+      .join("");
+    if (neighbor) return;
     const preferred = node.value;
     const hosts = data.hosts.filter((h) => h.online && h.images?.includes(source.value)).map((h) => h.name);
     node.innerHTML = '<option value="">自动调度</option>' + options(hosts);
@@ -421,6 +470,7 @@ function details(d: VM) {
       attr("实例 ID", d.id) +
       attr("创建时间", dates(d.created)) +
       attr("镜像", d.image) +
+      attr("处理器", d.cpus + " vCPU · " + (d.accelerator?.toUpperCase() ?? "RV32IMA")) +
       attr("宿主 / 网络", d.host + " / " + d.network) +
       attr("内存", d.memoryMiB + " MiB") +
       attr("磁盘", d.diskMiB + " MiB" + (d.snapshot ? " · 已有快照" : "")) +
@@ -430,7 +480,7 @@ function details(d: VM) {
  ${d.error ? `<p class="error">${esc(d.error)}</p>` : ""}
  <div class="buttons">${button("console", "串口控制台", d.id, "primary", "terminal")}
  ${(on ? [d.state === "paused" ? "resume" : "pause", "restart", "stop"] : ["start", "snapshot", ...(d.snapshot ? ["restore", "discard-snapshot"] : []), "delete"]).map((a) => button(a, actions[a]!, d.id, ["delete", "stop", "discard-snapshot"].includes(a) ? "danger" : "")).join("")}</div>
- <small>关机后可创建或恢复磁盘快照。快照仅包含数据盘。</small></div>`,
+ <small>关机后可创建或恢复磁盘快照。快照仅包含实例盘，不包含独立卷。</small></div>`,
   );
 }
 async function updateConsole() {
@@ -548,14 +598,66 @@ document.addEventListener("click", (e) => {
     case "neighbor":
       if (d) createInstance("", d);
       break;
+    case "newVolume":
+      show(
+        "创建云硬盘",
+        form(
+          "volumeForm",
+          field("硬盘名称", "name") +
+            field("容量 (MiB，最多 1024)", "diskMiB", "16", "number") +
+            '<label>计算节点<select required name="host">' +
+            options(data.hosts.filter((h) => h.online).map((h) => h.name)) +
+            "</select></label>",
+          "创建",
+        ),
+      );
+      break;
+    case "attach":
+    case "detach":
+    case "dropVolume": {
+      const v = volumes().find((v) => v.id === id);
+      if (!v) break;
+      if (op === "attach") {
+        const choices = items.filter(
+          (d) =>
+            d.host === v.host &&
+            ["stopped", "error"].includes(d.state) &&
+            !volumes().some((vol) => vol.attachedTo === d.id),
+        );
+        if (!choices.length) {
+          toast("请先在该节点关机一台未挂载独立卷的实例");
+          break;
+        }
+        show(
+          "挂载 " + v.name,
+          form(
+            "attachForm",
+            '<input type="hidden" name="volume" value="' +
+              esc(id) +
+              '"><label>关机实例<select required name="instance">' +
+              choices.map((d) => '<option value="' + esc(d.id) + '">' + esc(d.name) + "</option>").join("") +
+              "</select></label>",
+            "挂载",
+          ),
+        );
+        break;
+      }
+      if (op === "dropVolume" && !confirm("永久删除硬盘 " + v.name + " 和全部数据？")) break;
+      void safely(async () => {
+        if (op === "detach") await api("volumes/" + id + "/detach", "POST", { instance: v.attachedTo });
+        else await api("volumes/" + id, "DELETE");
+        await refresh();
+      });
+      break;
+    }
     case "upload":
       show(
         "导入镜像",
         form(
           "imageForm",
           `<label>计算节点<select required name="node">${options(data.hosts.filter((h) => h.online).map((h) => h.name))}</select></label>
-        <label>RV32IMA 镜像<input required id="upload" type="file" accept=".bin,.linux"></label>
-        <small>仅上传可信的裸机程序 (.bin) 或 Linux NOMMU 内核 (.linux)，上限 64 MiB。镜像对该节点上的所有项目可见，不覆盖已有文件。</small>`,
+        <label>镜像文件<input required id="upload" type="file" accept=".bin,.linux,.x86,.initrd"></label>
+        <small>上传可信的 .bin、.linux 或同名 .x86 与 .initrd 文件。x86 需分两次上传并在节点启用 QEMU，单文件上限 64 MiB。镜像对该节点上的所有项目可见，不覆盖已有文件。</small>`,
           "导入",
         ),
       );
@@ -601,7 +703,7 @@ document.addEventListener("submit", (e) => {
           !file ||
           file.size < 4 ||
           file.size > 64 * 1024 * 1024 ||
-          !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,80}\.(bin|linux)$/.test(file.name)
+          !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,80}\.(bin|linux|x86|initrd)$/.test(file.name)
         )
           throw Error("请检查文件大小和名称。文件名可使用英文字母、数字、点、下划线和连字符。");
         const info = await api<{ sha256: string }>(`images/${b.node}/${file.name}`, "PUT", file);
@@ -609,6 +711,14 @@ document.addEventListener("submit", (e) => {
         toast("镜像已导入 · SHA-256 " + info.sha256.slice(0, 12) + "…");
         break;
       }
+      case "volumeForm":
+        await api("volumes", "POST", { project, ...b, diskMiB: Number(b.diskMiB) });
+        modal.close();
+        break;
+      case "attachForm":
+        await api("volumes/" + b.volume + "/attach", "POST", { instance: b.instance });
+        modal.close();
+        break;
       case "instanceForm":
         await api("instances", "POST", { project, ...b });
         modal.close();

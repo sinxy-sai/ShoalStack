@@ -281,3 +281,74 @@ func TestUnconfirmedStartPreservesDisk(t *testing.T) {
 		t.Fatal("missing recovery ID", err)
 	}
 }
+
+func TestStackVolume(t *testing.T) {
+	sock := os.Getenv("SHOAL_TEST_SOCKET")
+	if sock == "" {
+		t.Skip("use make integration")
+	}
+	s := testServer(t)
+	s.agents["reef"] = connect("reef", sock)
+	token, _ := s.add(project{"portable", 2, 256, 48})
+	other, _ := s.add(project{"outsider", 2, 256, 48})
+	post := func(path string, in any, want int) *httptest.ResponseRecorder {
+		res := request(s, token, "POST", path, in)
+		check(t, res, want)
+		return res
+	}
+	spec := volume{Project: "portable", Name: "data", Host: "reef", Disk: 16}
+	var vol volume
+	if json.Unmarshal(post("volumes", spec, 201).Body.Bytes(), &vol) != nil || vol.ID == "" {
+		t.Fatal("create volume")
+	}
+	path := "volumes/" + vol.ID
+	check(t, request(s, other, "DELETE", path, nil), 404)
+	if strings.Contains(request(s, other, "GET", "overview", nil).Body.String(), vol.ID) {
+		t.Fatal("leak")
+	}
+	for i, name := range []string{"first", "second"} {
+		var d instance
+		if json.Unmarshal(post("instances", create{"reef", "portable", name, "lan", "harbor.bin", "t1.small"}, 201).Body.Bytes(), &d) != nil {
+			t.Fatal("launch")
+		}
+		vm := "instances/" + d.ID
+		spec.Name = "over"
+		spec.Disk = 17
+		post("volumes", spec, 409)
+		post(vm+"/stop", nil, 200)
+		ref := map[string]string{"instance": d.ID}
+		post(path+"/attach", ref, 200)
+		check(t, request(s, token, "DELETE", vm, nil), 409)
+		post(vm+"/start", nil, 200)
+		post(path+"/detach", ref, 409)
+		waitText(t, s, token, vm, "Data disk online")
+		post(vm+"/console", map[string]string{"text": []string{"+", "?"}[i]}, 200)
+		waitText(t, s, token, vm, "volume=1")
+		post(vm+"/stop", nil, 200)
+		post(path+"/detach", ref, 200)
+		check(t, request(s, token, "DELETE", vm, nil), 200)
+	}
+	check(t, request(s, token, "DELETE", path, nil), 200)
+}
+
+func TestStackX86(t *testing.T) {
+	sock := os.Getenv("SHOAL_TEST_SOCKET")
+	if sock == "" || os.Getenv("TEST_QEMU") == "" {
+		t.Skip("use TEST_QEMU and X86_IMAGES with make integration")
+	}
+	s := testServer(t)
+	s.agents["reef"] = connect("reef", sock)
+	token, _ := s.add(project{"pc", 2, 512, 128})
+	w := request(s, token, "POST", "instances", create{"reef", "pc", "linux", "lan", "debian.x86", "t1.x86"})
+	check(t, w, 201)
+	var d instance
+	if json.Unmarshal(w.Body.Bytes(), &d) != nil || d.CPUs != 2 || d.Accelerator == "" {
+		t.Fatal(w.Body.String())
+	}
+	vm := "instances/" + d.ID
+	waitText(t, s, token, vm, "GUEST-READY x86_64 CPUs=2")
+	check(t, request(s, token, "POST", vm+"/console", map[string]string{"text": "uname -m\r"}), 200)
+	waitText(t, s, token, vm, "uname -m\r\nx86_64")
+	check(t, request(s, token, "POST", vm+"/stop", nil), 200)
+	check(t, request(s, token, "DELETE", vm, nil), 200)
+}

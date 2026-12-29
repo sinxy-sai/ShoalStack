@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -59,6 +60,7 @@ func (s *server) summary(v inventory, scope string) overview {
 		}
 	}
 	if scope != "" {
+		o.Volumes = slices.DeleteFunc(o.Volumes, func(v volume) bool { return v.Project != scope })
 		o.Instances = slices.DeleteFunc(o.Instances, func(d instance) bool { return d.Project != scope })
 		// Expose image names, not other tenants' allocation counters.
 		for i, h := range o.Hosts {
@@ -80,9 +82,13 @@ func (s *server) launch(ctx context.Context, v inventory, c create) (instance, e
 	m := machine{ID: "vm-" + random(8), Project: c.Project, Name: c.Name, Image: c.Image, Network: c.Network}
 	for _, f := range flavors {
 		if f.Name == c.Flavor {
+			m.CPUs = f.CPUs
 			m.Memory = f.Memory
 			m.Disk = f.Disk
 		}
+	}
+	if (c.Flavor == "t1.x86") != strings.HasSuffix(m.Image, ".x86") {
+		return out, errors.New("image and flavor architectures differ")
 	}
 	if m.Memory == 0 {
 		return out, errors.New("unknown flavor")
@@ -118,7 +124,7 @@ func (s *server) launch(ctx context.Context, v inventory, c create) (instance, e
 func (s *server) routes() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("PUT /api/v1/images/{host}/{name}", s.importImage)
-	for _, path := range []string{"GET /api/v1/overview", "POST /api/v1/projects", "POST /api/v1/projects/{project}/rotate",
+	for _, path := range []string{"POST /api/v1/volumes", "POST /api/v1/volumes/{id}/{action}", "DELETE /api/v1/volumes/{id}", "GET /api/v1/overview", "POST /api/v1/projects", "POST /api/v1/projects/{project}/rotate",
 		"DELETE /api/v1/projects/{project}", "POST /api/v1/instances", "GET /api/v1/instances/{id}/console",
 		"POST /api/v1/instances/{id}/{action}", "DELETE /api/v1/instances/{id}"} {
 		m.HandleFunc(path, s.handle)
@@ -186,6 +192,9 @@ func (s *server) dispatch(r *http.Request, b []byte) (any, int, error) {
 		return s.manage(ctx, name, r.Method == "DELETE")
 	}
 	v := s.scan(ctx)
+	if strings.HasPrefix(r.URL.Path, "/api/v1/volumes") {
+		return s.volumeRoute(r, b, v, scope)
+	}
 	if r.Pattern == "GET /api/v1/overview" {
 		return s.summary(v, scope), 200, nil
 	}
@@ -286,7 +295,7 @@ func (s *server) manage(ctx context.Context, name string, remove bool) (any, int
 	out := map[string]string{}
 	if remove {
 		v := s.scan(ctx)
-		if name == "default" || !v.complete() || slices.ContainsFunc(v.Instances, func(d instance) bool { return d.Project == name }) {
+		if name == "default" || !v.complete() || slices.ContainsFunc(v.Volumes, func(v volume) bool { return v.Project == name }) || slices.ContainsFunc(v.Instances, func(d instance) bool { return d.Project == name }) {
 			return nil, 409, errors.New("require complete inventory and an empty non-default project")
 		}
 		s.db.Projects = slices.Delete(s.db.Projects, i, i+1)

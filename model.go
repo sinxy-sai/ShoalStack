@@ -16,6 +16,7 @@ import (
 )
 
 type machine struct {
+	CPUs    int    `json:"cpus,omitempty"`
 	ID      string `json:"id"`
 	Project string `json:"project"`
 	Name    string `json:"name"`
@@ -25,6 +26,7 @@ type machine struct {
 	Disk    int    `json:"diskMiB"`
 }
 type instance struct {
+	Accelerator string `json:"accelerator,omitempty"`
 	machine
 	Host     string `json:"host"`
 	State    string `json:"state"`
@@ -48,16 +50,18 @@ type host struct {
 	Images    []string `json:"images"`
 }
 type report struct {
+	Volumes []volume `json:"volumes"`
 	host
 	Domains []instance `json:"domains"`
 }
 type flavor struct {
+	CPUs   int    `json:"cpus"`
 	Name   string `json:"name"`
 	Memory int    `json:"memoryMiB"`
 	Disk   int    `json:"diskMiB"`
 }
 
-var flavors = []flavor{{"t1.nano", 16, 4}, {"t1.small", 64, 16}, {"t1.medium", 128, 32}, {"t1.large", 256, 64}}
+var flavors = []flavor{{1, "t1.nano", 16, 4}, {1, "t1.small", 64, 16}, {1, "t1.medium", 128, 32}, {1, "t1.large", 256, 64}, {2, "t1.x86", 256, 32}}
 
 type agent struct {
 	name string
@@ -112,6 +116,7 @@ func (a agent) call(ctx context.Context, method, path string, input, output any)
 }
 
 type inventory struct {
+	Volumes   []volume   `json:"volumes"`
 	Hosts     []host     `json:"hosts"`
 	Instances []instance `json:"instances"`
 }
@@ -132,15 +137,20 @@ func (s *server) scan(ctx context.Context) inventory {
 			ch <- r
 		}()
 	}
-	v := inventory{Hosts: []host{}, Instances: []instance{}}
+	v := inventory{Volumes: []volume{}, Hosts: []host{}, Instances: []instance{}}
 	for range s.agents {
 		r := <-ch
 		v.Hosts = append(v.Hosts, r.host)
+		for _, vol := range r.Volumes {
+			vol.Host = r.Name
+			v.Volumes = append(v.Volumes, vol)
+		}
 		for _, d := range r.Domains {
 			d.Host = r.Name
 			v.Instances = append(v.Instances, d)
 		}
 	}
+	sort.Slice(v.Volumes, func(i, j int) bool { return v.Volumes[i].ID < v.Volumes[j].ID })
 	sort.Slice(v.Hosts, func(i, j int) bool { return v.Hosts[i].Name < v.Hosts[j].Name })
 	sort.Slice(v.Instances, func(i, j int) bool {
 		a, b := v.Instances[i], v.Instances[j]

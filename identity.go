@@ -135,9 +135,9 @@ func (s *server) add(p project) (string, error) {
 	}
 	return token, nil
 }
-func (p project) allows(v inventory, m machine, snapshot bool) error {
+func (p project) allows(v inventory, m machine, extraDiskOnly bool) error {
 	count, mem, disk := 1, m.Memory, m.Disk
-	if snapshot {
+	if extraDiskOnly {
 		count = 0
 		mem = 0
 	}
@@ -145,7 +145,7 @@ func (p project) allows(v inventory, m machine, snapshot bool) error {
 		if d.Project != p.Name {
 			continue
 		}
-		if !snapshot && strings.EqualFold(d.Name, m.Name) {
+		if !extraDiskOnly && strings.EqualFold(d.Name, m.Name) {
 			return errors.New("instance name already in use")
 		}
 		count++
@@ -153,6 +153,11 @@ func (p project) allows(v inventory, m machine, snapshot bool) error {
 		disk += d.Disk
 		if d.Snapshot {
 			disk += d.Disk
+		}
+	}
+	for _, vol := range v.Volumes {
+		if vol.Project == p.Name {
+			disk += vol.Disk
 		}
 	}
 	if count > p.Limit || mem > p.Memory || disk > p.Storage {

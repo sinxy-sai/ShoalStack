@@ -30,8 +30,15 @@ cp "$minnow/build/harbor.bin" "$root/images/harbor.bin"
 if [[ "$mode" == test && -n "${SHOAL_TEST_LINUX:-}" ]]; then
   cp "$PWD/state/images/linux-6_1.linux" "$root/images/"
 fi
+args=()
+if [[ -n "${TEST_QEMU:-}" ]]; then
+  args+=(-qemu "$TEST_QEMU")
+  if [[ "$mode" == test ]]; then
+    cp "${X86_IMAGES:?}"/debian.{x86,initrd} "$root/images/"
+  fi
+fi
 sock="$root/reef/reef.sock"
-"$reef/bin/reefvirtd" -vm "$minnow/build/minnowvm" -images "$root/images" -state "$root/reef" &
+"$reef/bin/reefvirtd" -vm "$minnow/build/minnowvm" -images "$root/images" -state "$root/reef" "${args[@]}" &
 agent=$!
 for _ in {1..100}; do
   kill -0 "$agent"
@@ -41,7 +48,7 @@ done
 kill -0 "$agent"
 "$reef/bin/reefctl" -socket "$sock" list >/dev/null
 if [[ "$mode" == test ]]; then
-  SHOAL_TEST_SOCKET="$sock" go test -race -count=1 -run '^TestStack$' -v .
+  SHOAL_TEST_SOCKET="$sock" go test -race -count=1 -run '^TestStack' -v .
 else
   ./bin/shoalstack -host "reef-01=$sock" -state "$root/control" -listen "${LISTEN:-127.0.0.1:3000}" &
   cloud=$!
