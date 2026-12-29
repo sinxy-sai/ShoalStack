@@ -15,7 +15,7 @@ ShoalStack 是一个面向 Linux 实验环境的轻量云控制平台。使用 G
 
 ## 运行三层系统
 
-宿主要求为小端 Linux、Go 1.23 或更新版本、支持 C++20 的编译器、GNU Make、Bash、Node.js 22 和 npm。推荐以普通用户运行。首次编译前端需要访问 npm。本地演示使用 Unix 套接字和回环地址。
+本仓库采用 Git SHA-256 对象格式，请使用支持此格式的新版 Git（已验证 Git 2.56.1）。宿主要求为小端 Linux、Go 1.23 或更新版本、支持 C++20 的编译器、GNU Make、Bash、Node.js 22 和 npm。推荐以普通用户运行。首次编译前端需要访问 npm。本地演示使用 Unix 套接字和回环地址。
 
 三个项目放在同一目录。首次 PR 合并之前，以下命令可直接获取功能分支。合并后可省略 `--branch feature/first-release`。
 
