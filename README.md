@@ -1,0 +1,118 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/ShoalStack-Dark.svg">
+    <img src="assets/ShoalStack-Light.svg" width="132" alt="ShoalStack">
+  </picture>
+</p>
+
+# ShoalStack
+
+ShoalStack 是一个面向 Linux 实验环境的轻量云控制平台。使用 Go 实现 API、项目授权、配额与调度。TypeScript 控制台随服务一起编译发布。无需外部数据库、KVM 或现有的 OpenStack 集群。
+
+![云主机控制台，显示三台不同状态的真实实例](docs/instances.png)
+
+[串口中的 Linux 启动和 uname 输出](docs/console.png) · [移动端实例列表](docs/mobile.png) · [图标预览](ShoalStack-Preview.png)
+
+## 运行三层系统
+
+宿主要求为小端 Linux、Go 1.23 或更新版本、支持 C++20 的编译器、GNU Make、Bash、Node.js 22 和 npm。推荐以普通用户运行。首次编译前端需要访问 npm。本地演示使用 Unix 套接字和回环地址。
+
+三个项目放在同一目录。首次 PR 合并之前，以下命令可直接获取功能分支。合并后可省略 `--branch feature/first-release`。
+
+```bash
+git clone --branch feature/first-release https://github.com/sinxy-sai/MinnowVM.git
+git clone --branch feature/first-release https://github.com/sinxy-sai/ReefVirt.git
+git clone --branch feature/first-release https://github.com/sinxy-sai/ShoalStack.git
+cd ShoalStack
+make demo
+```
+
+在第二个终端，进入同一 `ShoalStack` 目录并读取初次启动时生成的本机管理员令牌。
+
+```bash
+cat state/control/admin.token
+```
+
+打开 [本地控制台](http://127.0.0.1:3000)，粘贴令牌。令牌仅应在本机使用，请勿提交到 Git 或发进聊天。运行 `LISTEN=127.0.0.1:3300 make demo` 可以切换本地端口。
+
+1. 进入「云主机」，创建名为 `coral-01` 的实例，选择 `harbor.bin`、`t1.nano` 和网络 `lagoon`。
+2. 点击终端图标。输入 `hello #`，Harbor 会回显文本和启动计数的个位数。
+3. 在同一项目、同一节点和同一网络创建第二台实例。给第一台发送 `@`，第二台的串口应出现 `[network] ping`。
+4. 打开实例详情，强制关机后创建磁盘快照。再次启动，确认 `#` 的计数递增。关机恢复快照后再启动，计数会从快照时的值继续。
+
+在第一个终端按 Ctrl+C 停止两项服务及其客机。定义与磁盘保存在 `state/reef`，项目记录与密钥保存在 `state/control`。再次启动时，已有实例处于关机状态。`make demo` 会更新内置的 `state/images/harbor.bin`。
+
+### 可选的 Linux 客机
+
+```bash
+make linux
+```
+
+该命令通过 curl 下载 [上游 Linux 6.1.14 RV32 NOMMU 测试镜像](https://github.com/cnlohr/mini-rv32ima-images)，验证压缩包和内核的 SHA-256，再用 unzip 安装到 `state/images/linux-6_1.linux`。仓库不含该镜像。运行中的节点会在下次刷新时发现它。
+
+选择这个镜像和 `t1.small` 规格启动，等串口出现 `~ #`，输入 `uname -a`。测试结果包含 `6.1.14` 和 `riscv32 GNU/Linux`。此测试内核通过内置 initramfs 直接启动 shell，未安装本项目的 MMIO 磁盘和网络驱动。验证这两类设备请用 Harbor。
+
+## 分层与调度
+
+| 组件 | 职责 |
+| --- | --- |
+| ShoalStack | 提供中文控制台、Bearer 令牌、项目与配额、镜像目录、实例规格、节点选择和最近 200 条管理操作记录 |
+| [ReefVirt](https://github.com/sinxy-sai/ReefVirt) | 每个节点管理一个私有 Unix 套接字、虚拟机定义、进程、端口、原始数据盘和离线快照 |
+| [MinnowVM](https://github.com/sinxy-sai/MinnowVM) | 在用户态解释单核 RV32IMA 指令，模拟 UART、CLINT、数据盘与数据报网卡，生成启动设备树 |
+
+平台按镜像、可用运行槽位、空闲内存及磁盘过滤节点，再选择分配后内存占用比例最低的节点。节点状态并发读取，创建请求在单控制进程内串行预留资源。启动失败时尝试移除本次新建的定义，ReefVirt 拒绝移除活动实例。节点离线时仍可查看在线节点，平台暂停创建与快照操作，避免漏算配额。
+
+每个定义占用一份项目实例和内存配额，关机后仍计入。每张快照占用一份完整的磁盘额度。宿主只为运行和暂停的实例保留计算容量。每台客机固定 1 vCPU。
+
+### 单独部署控制平面
+
+```bash
+make
+bin/shoalstack -listen 127.0.0.1:3000 -state state/control \
+  -host reef-01=/srv/reef-01/reef.sock \
+  -host reef-02=/srv/reef-02/reef.sock
+```
+
+每个 `-host` 都应指向已运行的独立 ReefVirt 服务。两个服务可在一台机器上运行，使用不同的私有状态目录。虚拟网络的范围是节点、项目、网络名三者的组合。相同名称的跨节点网络没有自动互通。请为不同内容的镜像使用不同文件名。
+
+管理员可导入 4 B 至 64 MiB 的可信镜像、创建项目、生成或轮换项目令牌，也可删除已清空的非默认项目。项目令牌只在生成时展示一次，服务端只保存其摘要。控制台把当前令牌保存在当前标签页的 sessionStorage，退出登录时清除。节点镜像目录对项目共享。请勿在镜像中放置凭据。
+
+## HTTP API
+
+```bash
+key=$(cat state/control/admin.token)
+curl -fsS -H "Authorization: Bearer $key" http://127.0.0.1:3000/api/v1/overview
+curl -fsS -H "Authorization: Bearer $key" -H 'Content-Type: application/json' \
+  -d '{"project":"default","name":"reef-lab","flavor":"t1.small","image":"harbor.bin","network":"lagoon"}' \
+  http://127.0.0.1:3000/api/v1/instances
+```
+
+| 方法与路径（前缀 `/api/v1`） | 行为 |
+| --- | --- |
+| `GET /overview` | 返回令牌可见的项目、节点镜像、实例、规格及操作记录 |
+| `POST /projects` | 管理员创建项目。请求体示例 `{"name":"lab","limit":4,"memoryMiB":256,"storageMiB":128}` |
+| `POST /projects/{name}/rotate` | 生成新项目令牌，立即撤销旧令牌 |
+| `DELETE /projects/{name}` | 删除空项目 |
+| `PUT /images/{host}/{name}` | 管理员以原始文件内容上传镜像，指定 Content-Length，返回摘要，拒绝同名覆盖 |
+| `POST /instances` | 创建并启动实例，返回 ID。客机就绪以串口输出为准 |
+| `POST /instances/{id}/{action}` | `start`、`pause`、`resume`、`restart`、`stop`、`snapshot`、`restore` |
+| `GET /instances/{id}/console` | 读取最后 64 KiB 串口输出 |
+| `POST /instances/{id}/console` | 发送一次输入，例如 `{"text":"uname -a\r"}` |
+| `DELETE /instances/{id}` | 仅删除非活动实例，连同其磁盘和快照 |
+
+## 验证与边界
+
+```bash
+make test
+make integration
+make linux
+SHOAL_TEST_LINUX=1 make integration
+```
+
+`make test` 执行 TypeScript 构建、Go 静态检查、竞态检测，以及调度、配额并发、令牌轮换和失败回滚测试。`make integration` 使用临时状态目录和真实的下层进程，测试项目隔离、快照恢复、生命周期和串口。最后一条命令额外在 Linux 客机执行 `uname -a`。CI 固定到此次验收所用的两个下层提交。
+
+当前版本适用于可信实验环境。仅支持单控制进程、可访问的本地 Unix 套接字与单核 RV32IMA 客机。使用前请考虑以下限制。
+
+- 项目授权限制 API 访问。客机进程与服务以同一 Linux 用户运行，未针对恶意镜像加固。请勿直接暴露到公网。
+- 没有 OpenStack API、libvirt ABI 或 QEMU 参数兼容保证，暂未实现 x86、分布式存储、跨节点网络及热迁移。
+- 关机和重启会强制结束进程，快照仅保留数据盘。应用需在操作前完成写入。磁盘配额按逻辑容量统计，管理员需另行监控宿主机的物理剩余空间。

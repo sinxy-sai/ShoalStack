@@ -1,0 +1,253 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type transport func(*http.Request) (*http.Response, error)
+
+func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func testServer(t *testing.T) *server {
+	t.Helper()
+	s := &server{dir: t.TempDir(), agents: map[string]agent{}}
+	if err := s.load(); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+func request(s *server, token, method, path string, input any) *httptest.ResponseRecorder {
+	b, _ := json.Marshal(input)
+	r := httptest.NewRequest(method, "/api/v1/"+path, bytes.NewReader(b))
+	r.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	s.routes().ServeHTTP(w, r)
+	return w
+}
+func check(t *testing.T, w *httptest.ResponseRecorder, want int) {
+	t.Helper()
+	if w.Code != want {
+		t.Fatalf("unexpected status %d, want %d: %s", w.Code, want, w.Body.String())
+	}
+}
+func TestScopeAndRotation(t *testing.T) {
+	s := testServer(t)
+	old, err := s.add(project{"blue", 1, 64, 32})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.add(project{"green", 1, 64, 32})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.load(); err != nil {
+		t.Fatal(err)
+	}
+	check(t, request(s, "", "GET", "overview", nil), 401)
+	check(t, request(s, old, "POST", "projects", project{}), 403)
+	check(t, request(s, old, "POST", "projects/green/rotate", nil), 403)
+	check(t, request(s, old, "POST", "instances", create{Project: "green"}), 403)
+	o := request(s, old, "GET", "overview", nil)
+	check(t, o, 200)
+	if strings.Contains(o.Body.String(), "green") || strings.Contains(o.Body.String(), old) {
+		t.Fatal("cross-project information leak")
+	}
+	check(t, request(s, s.admin, "POST", "projects/blue/rotate", nil), 200)
+	check(t, request(s, old, "GET", "overview", nil), 401)
+	check(t, request(s, other, "GET", "overview", nil), 200)
+}
+
+func TestPlacement(t *testing.T) {
+	a := host{Name: "a", Online: true, Slots: 4, Memory: 256, UsedRAM: 192, Storage: 512, Images: []string{"demo.bin"}}
+	b := a
+	b.Name = "b"
+	b.UsedRAM = 16
+	v := inventory{Hosts: []host{a, b}}
+	m := machine{Image: "demo.bin", Disk: 16, Memory: 64}
+	if v.place(m) != "b" {
+		t.Fatal("did not choose least loaded host")
+	}
+	v.Hosts[1].UsedSlots = 4
+	if v.place(m) != "a" {
+		t.Fatal("slot filter")
+	}
+	v.Hosts[0].Images = nil
+	if v.place(m) != "" {
+		t.Fatal("image filter")
+	}
+	v.Hosts[1].Online = false
+	if v.complete() {
+		t.Fatal("partial inventory")
+	}
+}
+func TestCleanupOnStartFailure(t *testing.T) {
+	s := testServer(t)
+	var deleted string
+	tr := transport(func(r *http.Request) (*http.Response, error) {
+		code, body := 200, "{}"
+		switch {
+		case r.Method == "GET":
+			body = `{"slots":1,"images":["demo.bin"],"memoryMiB":64,"storageMiB":32}`
+		case strings.HasSuffix(r.URL.Path, "/start"):
+			code = 409
+			body = `{"error":"busy"}`
+		case r.Method == "DELETE":
+			deleted = r.URL.Path
+		}
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	s.agents["a"] = agent{"a", &http.Client{Transport: tr}}
+	check(t, request(s, s.admin, "POST", "instances", create{"default", "demo", "net", "demo.bin", "t1.nano"}), 409)
+	if !strings.HasPrefix(deleted, "/v1/domains/vm-") {
+		t.Fatal("orphaned definition")
+	}
+}
+
+func TestQuotaConcurrency(t *testing.T) {
+	s := testServer(t)
+	key, err := s.add(project{"blue", 1, 64, 16})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m machine
+	var mu sync.Mutex
+	tr := transport(func(r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		v := report{host: host{Slots: 3, Images: []string{"demo.bin"}, Memory: 128, Storage: 64}}
+		if r.URL.Path == "/v1/domains" {
+			if err := json.NewDecoder(r.Body).Decode(&m); err != nil {
+				return nil, err
+			}
+		}
+		var out any = instance{machine: m}
+		if r.Method == "GET" {
+			if m.ID != "" {
+				v.Domains = []instance{{machine: m}}
+			}
+			out = v
+		}
+		b, _ := json.Marshal(out)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(b))}, nil
+	})
+	s.agents["a"] = agent{"a", &http.Client{Transport: tr}}
+	results := make(chan int, 2)
+	for _, id := range []string{"one", "two"} {
+		go func() {
+			results <- request(s, key, "POST", "instances", create{"blue", id, "net", "demo.bin", "t1.small"}).Code
+		}()
+	}
+	a, b := <-results, <-results
+	if (a != 201 || b != 409) && (a != 409 || b != 201) {
+		t.Fatalf("unexpected outcomes %d %d", a, b)
+	}
+	check(t, request(s, key, "POST", "instances/"+m.ID+"/snapshot", nil), 409)
+}
+
+// An isolated real agent can be supplied to the optional cross-repository test.
+func TestStack(t *testing.T) {
+	sock := os.Getenv("SHOAL_TEST_SOCKET")
+	if sock == "" {
+		t.Skip("use make integration")
+	}
+	s := testServer(t)
+	s.agents["reef"] = connect("reef", sock)
+	token, err := s.add(project{"test", 2, 128, 64})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.add(project{"other", 2, 128, 64})
+	if err != nil {
+		t.Fatal(err)
+	}
+	createVM := func(name, image string) string {
+		w := request(s, token, "POST", "instances", create{"test", name, "lan", image, "t1.small"})
+		check(t, w, 201)
+		var d instance
+		if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil || d.ID == "" {
+			t.Fatal("no domain id")
+		}
+		return "instances/" + d.ID
+	}
+	vm := createVM("vm-a", "harbor.bin")
+	check(t, request(s, other, "POST", vm+"/stop", nil), 404)
+	check(t, request(s, other, "GET", vm+"/console", nil), 404)
+	check(t, request(s, other, "DELETE", vm, nil), 404)
+	check(t, request(s, token, "DELETE", vm, nil), 409)
+	waitText(t, s, token, vm, "Data disk online")
+	for _, op := range []string{"pause", "resume", "stop", "snapshot", "start"} {
+		check(t, request(s, token, "POST", vm+"/"+op, nil), 200)
+	}
+	check(t, request(s, token, "POST", vm+"/console", map[string]string{"text": "before-#"}), 200)
+	waitText(t, s, token, vm, "before-2")
+	for _, op := range []string{"stop", "restore", "start"} {
+		check(t, request(s, token, "POST", vm+"/"+op, nil), 200)
+	}
+	check(t, request(s, token, "POST", vm+"/console", map[string]string{"text": "after-#"}), 200)
+	waitText(t, s, token, vm, "after-2")
+	if os.Getenv("SHOAL_TEST_LINUX") != "" {
+		linux := createVM("linux", "linux-6_1.linux")
+		waitText(t, s, token, linux, "~ #")
+		check(t, request(s, token, "POST", linux+"/console", map[string]string{"text": "uname -a\r"}), 200)
+		waitText(t, s, token, linux, "riscv32 GNU/Linux")
+	}
+	check(t, request(s, token, "POST", vm+"/stop", nil), 200)
+	check(t, request(s, token, "DELETE", vm, nil), 200)
+	check(t, request(s, token, "GET", vm+"/console", nil), 404)
+}
+func waitText(t *testing.T, s *server, token, path, needle string) {
+	t.Helper()
+	end := time.Now().Add(25 * time.Second)
+	for {
+		out := request(s, token, "GET", path+"/console", nil)
+		check(t, out, 200)
+		var tail struct{ Text string }
+		if err := json.Unmarshal(out.Body.Bytes(), &tail); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(tail.Text, needle) {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("did not see %q: %s", needle, out.Body.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestImageImport(t *testing.T) {
+	s := testServer(t)
+	s.agents["node"] = agent{"node", &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/v1/images/new.bin" || r.Method != "PUT" {
+			t.Fatal("invalid destination")
+		}
+		raw, err := io.ReadAll(r.Body)
+		if err != nil || string(raw) != "data" {
+			t.Fatal("corrupt image")
+		}
+		return &http.Response{StatusCode: 201, Body: io.NopCloser(strings.NewReader(`{"bytes":4}`))}, nil
+	})}}
+	key, err := s.add(project{"lab", 1, 64, 16})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		key    string
+		status int
+	}{{"", 403}, {key, 403}, {s.admin, 201}} {
+		r := httptest.NewRequest("PUT", "/api/v1/images/node/new.bin", strings.NewReader("data"))
+		r.Header.Set("Authorization", "Bearer "+test.key)
+		w := httptest.NewRecorder()
+		s.routes().ServeHTTP(w, r)
+		check(t, w, test.status)
+	}
+}

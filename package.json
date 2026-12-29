@@ -1,0 +1,6 @@
+{
+  "name": "shoalstack-console",
+  "private": true,
+  "scripts": {"build": "tsc -p web"},
+  "devDependencies": {"typescript":"5.9.3"}
+}

@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ShoalStack · 云控制台</title>
+    <link rel="icon" href="/assets/ShoalStack-Light.svg" />
+    <link rel="stylesheet" href="/web/style.css" />
+    <script type="module" src="/web/dist/app.js"></script>
+  </head>
+  <body>
+    <section id="login" hidden>
+      <div class="ocean">
+        <div class="wordmark"><img src="/assets/ShoalStack-Dark.svg" alt="" />ShoalStack</div>
+        <svg id="tide" aria-hidden="true" viewBox="0 0 640 700" preserveAspectRatio="xMidYMid slice"></svg>
+        <div class="legend"><i></i> SHOALSTACK &nbsp; / &nbsp; CLOUD COMPUTE</div>
+      </div>
+      <form id="auth">
+        <img class="mark" src="/assets/ShoalStack-Light.svg" alt="ShoalStack" />
+        <h1>登录云控制台</h1>
+        <p>使用管理员或项目访问令牌登录 ShoalStack。</p>
+        <label
+          >访问令牌<input
+            name="token"
+            type="password"
+            autocomplete="current-password"
+            placeholder="粘贴访问令牌"
+            required
+        /></label>
+        <button class="primary">登录控制台 <span>→</span></button>
+        <p class="error" id="loginError" role="alert"></p>
+        <small>首次登录时，可从平台状态目录下的 <code>admin.token</code> 文件获取管理员令牌。</small>
+      </form>
+    </section>
+    <div id="shell" hidden>
+      <aside>
+        <div class="wordmark"><img src="/assets/ShoalStack-Dark.svg" alt="" />ShoalStack</div>
+        <span class="label">当前项目</span
+        ><select id="project" aria-label="切换项目"></select>
+        <nav id="nav"></nav>
+        <footer>
+          <div id="avatar"></div>
+          <button data-do="logout" aria-label="退出登录" title="退出登录"></button>
+        </footer>
+      </aside>
+      <div class="work">
+        <header>
+          <button data-do="menu" aria-label="导航菜单"></button><span class="crumb">控制台</span><b> / </b
+          ><span id="crumb"></span>
+          <div class="spacer"></div>
+          <span id="sync"></span
+          ><button class="icon" title="刷新" aria-label="刷新" data-do="refresh"></button>
+        </header>
+        <main>
+          <div id="alert" role="alert" hidden></div>
+          <div class="title">
+            <h1 id="title"></h1>
+            <div id="primary"></div>
+          </div>
+          <div id="stats"></div>
+          <section class="panel">
+            <div class="toolbar">
+              <h2 id="caption"></h2>
+              <div class="spacer"></div>
+              <label class="search"><input aria-label="搜索" id="query" placeholder="搜索名称或 ID" /></label>
+              <select id="filter" aria-label="按状态筛选">
+                <option value="">全部状态</option>
+                <option value="running">运行中</option>
+                <option value="paused">已暂停</option>
+                <option value="stopped">已关机</option>
+                <option value="error">异常</option>
+              </select>
+            </div>
+            <div id="content"></div>
+          </section>
+          <div id="foot"></div>
+        </main>
+      </div>
+    </div>
+    <dialog id="modal"></dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

@@ -1,0 +1,634 @@
+import { icon } from "./icons.js";
+
+type Project = { name: string; limit: number; memoryMiB: number; storageMiB: number };
+type Flavor = { name: string; memoryMiB: number; diskMiB: number };
+type VM = Flavor & {
+  id: string;
+  project: string;
+  host: string;
+  network: string;
+  image: string;
+  state: string;
+  snapshot: boolean;
+  started?: number;
+  created: number;
+  cpuNs: number;
+  txBytes: number;
+  rxBytes: number;
+  error?: string;
+};
+type Host = {
+  name: string;
+  online: boolean;
+  images: string[] | null;
+  slots: number;
+  memoryMiB: number;
+  storageMiB: number;
+  usedSlots: number;
+  usedMiB: number;
+  usedDiskMiB: number;
+};
+type Overview = {
+  admin: boolean;
+  projects: Project[];
+  instances: VM[];
+  flavors: Flavor[];
+  hosts: Host[];
+  events: { name: string; project: string; action: string; at: number }[];
+};
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const esc = (s: unknown) =>
+  String(s ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+const dates = (n: number) => new Date(n * 1000).toLocaleString("zh-CN", { hour12: false });
+const states: Record<string, string> = {
+  running: "运行中",
+  paused: "已暂停",
+  stopped: "已关机",
+  error: "异常",
+  offline: "离线",
+  online: "在线",
+};
+const actions: Record<string, string> = {
+  start: "启动",
+  stop: "强制关机",
+  pause: "暂停",
+  resume: "继续",
+  restart: "强制重启",
+  snapshot: "创建快照",
+  restore: "恢复快照",
+  delete: "删除实例",
+  create: "创建实例",
+  project: "创建项目",
+  rotate: "重置令牌",
+  remove: "删除项目",
+};
+const pages: Record<string, string> = {
+  instances: "云主机",
+  image: "镜像",
+  disk: "云硬盘",
+  network: "虚拟网络",
+  host: "计算节点",
+  project: "项目与配额",
+  history: "操作记录",
+};
+const select = $<HTMLSelectElement>("project");
+const modal = $<HTMLDialogElement>("modal");
+const search = $<HTMLInputElement>("query");
+const filter = $<HTMLSelectElement>("filter");
+let token = sessionStorage.getItem("shoal.token") ?? "";
+let data: Overview;
+let page = "instances";
+let project = sessionStorage.getItem("shoal.project") ?? "default";
+let items: VM[] = [];
+let images: string[] = [];
+let consoleID = "";
+let epoch = 0;
+let busy = false;
+let toastTimer: number;
+
+function toast(t: string) {
+  if (modal.open) {
+    const hint = modal.querySelector(".hint") ?? modal.appendChild(document.createElement("p"));
+    hint.className = "hint error";
+    hint.setAttribute("role", "alert");
+    hint.textContent = t;
+    return;
+  }
+  $("toast").textContent = t;
+  $("toast").hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => ($("toast").hidden = true), 4000);
+}
+function logout() {
+  token = "";
+  epoch++;
+  sessionStorage.removeItem("shoal.token");
+  modal.close();
+  $("login").hidden = false;
+  $("shell").hidden = true;
+}
+async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+  const auth = token;
+  const res = await fetch("/api/v1/" + path, {
+    method,
+    headers: {
+      Authorization: "Bearer " + auth,
+      "Content-Type": body instanceof File ? "application/octet-stream" : "application/json",
+    },
+    body: body instanceof File ? body : body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(55000),
+  });
+  if (res.status === 401 && token === auth) {
+    logout();
+    throw Error("访问令牌无效或已重置。");
+  }
+  const json = await res.json();
+  if (!res.ok) throw Error(json.error || res.statusText);
+  return json;
+}
+const button = (op: string, label: string, id = "", cls = "", glyph = "") =>
+  `<button type="button" class="${cls}" data-do="${op}" data-id="${esc(id)}" aria-label="${esc(label)}" title="${esc(label)}">${glyph ? icon(glyph) : ""}${cls === "icon" ? "" : esc(label)}</button>`;
+const status = (s: string) => `<span class="status ${esc(s)}">${esc(states[s] || s)}</span>`;
+const options = (values: string[]) => values.map((x) => `<option>${esc(x)}</option>`).join("");
+const pill = (s: string) => `<span class="pill">${esc(s)}</span>`;
+
+async function refresh() {
+  const revision = ++epoch;
+  try {
+    const next = await api<Overview>("overview");
+    if (revision !== epoch) return;
+    data = next;
+    $("login").hidden = true;
+    $("shell").hidden = false;
+    sessionStorage.setItem("shoal.token", token);
+    if (!data.projects.some((p) => p.name === project)) project = data.projects[0]!.name;
+    const opts = options(data.projects.map((p) => p.name));
+    if (select.innerHTML !== opts) select.innerHTML = opts;
+    select.value = project;
+    items = data.instances.filter((d) => d.project === project);
+    images = Array.from(new Set(data.hosts.flatMap((h) => h.images ?? []))).sort();
+    $("sync").textContent = "更新于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
+    $("alert").hidden = data.hosts.every((h) => h.online);
+    $("alert").textContent = "部分计算节点离线，暂时无法创建实例。当前只显示在线节点的数据。";
+    draw();
+  } catch (e) {
+    if (!token || !$("login").hidden) $("loginError").textContent = (e as Error).message;
+    else {
+      $("alert").hidden = false;
+      $("alert").textContent = "更新失败，显示上一次的结果。" + (e as Error).message;
+    }
+  }
+}
+
+function stat(glyph: string, title: string, used: number, quota: number, unit: string) {
+  return `<article><div>${icon(glyph)}${title}</div><strong>${used}</strong><span> / ${quota} ${unit}</span><progress max="${quota}" value="${used}"></progress></article>`;
+}
+function draw() {
+  const nav = Object.entries(pages)
+    .map(([key, title]) => {
+      if (!data.admin && key === "host") return "";
+      const group =
+        key === "instances"
+          ? "计算资源"
+          : key === "disk"
+            ? "存储与网络"
+            : key === (data.admin ? "host" : "project")
+              ? "管理"
+              : "";
+      return (
+        (group ? `<span class="label">${group}</span>` : "") +
+        button("nav", title, key, key === page ? "selected" : "", key)
+      );
+    })
+    .join("");
+  if ($("nav").innerHTML !== nav) $("nav").innerHTML = nav;
+  const role = data.admin ? "管理员" : "项目成员";
+  $("avatar").innerHTML = icon("user") + role;
+  $("title").textContent = pages[page]!;
+  $("crumb").textContent = pages[page]!;
+  $("primary").innerHTML =
+    page === "instances"
+      ? button("new", "创建实例", "", "primary", "plus")
+      : page === "project" && data.admin
+        ? button("add", "创建项目", "", "primary", "plus")
+        : page === "image" && data.admin
+          ? button("upload", "导入镜像", "", "primary", "plus")
+          : "";
+  const p = data.projects.find((p) => p.name === project)!;
+  const sum = (f: (d: VM) => number) => items.reduce((s, d) => s + f(d), 0);
+  $("stats").hidden = page !== "instances";
+  $("stats").innerHTML =
+    stat("instances", "实例配额", items.length, p.limit, "台") +
+    stat("cpu", "运行 vCPU", items.filter((d) => d.state === "running").length, p.limit, "核") +
+    stat(
+      "ram",
+      "已分配内存",
+      sum((d) => d.memoryMiB),
+      p.memoryMiB,
+      "MiB",
+    ) +
+    stat(
+      "disk",
+      "硬盘与快照",
+      sum((d) => d.diskMiB * (d.snapshot ? 2 : 1)),
+      p.storageMiB,
+      "MiB",
+    );
+  search.parentElement!.hidden = page !== "instances";
+  filter.hidden = page !== "instances";
+  $("foot").textContent = "ShoalStack   /   ReefVirt   /   MinnowVM     ·     RV32IMA";
+  renderTable();
+}
+function table(title: string, headers: string[], rows: string[][], empty = "暂无数据") {
+  $("caption").innerHTML = esc(title) + ` <small>${rows.length}</small>`;
+  const html = rows.length
+    ? `<div class="scroll"><table><thead><tr>${headers.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((t) => `<td>${t}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`
+    : `<div class="empty">${icon(page)}<h3>${esc(empty)}</h3>${!items.length && page === "instances" ? "<p>从镜像启动第一台云主机，即可在这里查看状态与串口输出。</p>" : ""}</div>`;
+  if ($("content").innerHTML !== html) $("content").innerHTML = html;
+}
+function renderTable() {
+  if (!data) return;
+  $("content").classList.toggle("machines", page === "instances");
+  const rows = items.filter(
+    (d) =>
+      (!filter.value || d.state === filter.value) &&
+      (d.name + " " + d.id).toLowerCase().includes(search.value.trim().toLowerCase()),
+  );
+  switch (page) {
+    case "instances":
+      table(
+        "实例列表",
+        ["名称 / ID", "状态", "镜像", "配置", "网络", "计算节点", "操作"],
+        rows.map((d) => [
+          button("details", d.name, d.id, "link") + `<code>${esc(d.id)}</code>`,
+          status(d.state),
+          esc(d.image),
+          `1 核 · ${d.memoryMiB} MiB<small>${d.diskMiB} MiB 磁盘</small>`,
+          pill(d.network),
+          esc(d.host),
+          button("console", "串口控制台", d.id, "icon", "terminal") +
+            (d.state === "running"
+              ? button("pause", "暂停", d.id, "icon", "pause")
+              : d.state === "paused"
+                ? button("resume", "继续", d.id, "icon", "play")
+                : button("start", "启动", d.id, "icon", "play")) +
+            button("details", "详情与操作", d.id, "icon", "more"),
+        ]),
+        items.length ? "没有匹配的云主机" : "当前项目还没有云主机",
+      );
+      break;
+    case "disk":
+      table(
+        "实例磁盘",
+        ["所属实例", "容量", "格式", "快照", "操作"],
+        items.map((d) => [
+          esc(d.name),
+          d.diskMiB + " MiB",
+          "Raw · 512 B",
+          d.snapshot ? "已保存" : "无",
+          button("details", "管理", d.id, "link"),
+        ]),
+        "创建云主机时将自动分配磁盘",
+      );
+      break;
+    case "image":
+      table(
+        "可启动镜像",
+        ["镜像名称", "架构", "引导方式", "可用节点", "操作"],
+        images.map((name) => [
+          esc(name),
+          "RV32IMA",
+          name.endsWith(".linux") ? "Linux NOMMU · shell" : "裸机 / 原始镜像",
+          esc(
+            data.hosts
+              .filter((h) => h.images?.includes(name))
+              .map((h) => h.name)
+              .join(", "),
+          ),
+          button("new", "启动实例", name, "link"),
+        ]),
+        "请在计算节点的镜像目录中添加 .bin 或 .linux 文件",
+      );
+      break;
+    case "network":
+      table(
+        "项目内虚拟交换网络",
+        ["网络名称", "实例", "发送", "接收"],
+        Array.from(new Set(items.map((i) => i.network))).map((n) => {
+          const vm = items.filter((i) => i.network === n);
+          return [
+            pill(n),
+            esc(vm.map((i) => i.name).join(", ")),
+            vm.reduce((s, d) => s + d.txBytes, 0) + " B",
+            vm.reduce((s, d) => s + d.rxBytes, 0) + " B",
+          ];
+        }),
+        "创建云主机时可指定网络名",
+      );
+      break;
+    case "host":
+      table(
+        "宿主资源池",
+        ["名称", "状态", "运行与暂停", "内存 (MiB)", "磁盘 (MiB)", "镜像"],
+        data.hosts.map((h) => [
+          esc(h.name),
+          status(h.online ? "online" : "offline"),
+          ...(!h.online
+            ? ["—", "—", "—", "—"]
+            : [
+                h.usedSlots + " / " + h.slots,
+                h.usedMiB + " / " + h.memoryMiB,
+                h.usedDiskMiB + " / " + h.storageMiB,
+                esc(h.images?.join(", ")),
+              ]),
+        ]),
+      );
+      break;
+    case "project":
+      table(
+        "项目配额",
+        ["项目", "实例上限", "内存上限", "存储上限", "操作"],
+        data.projects.map((p) => [
+          esc(p.name),
+          String(p.limit),
+          p.memoryMiB + " MiB",
+          p.storageMiB + " MiB",
+          button("switch", "切换", p.name, "link") +
+            (data.admin
+              ? button("rotate", "重置令牌", p.name, "link") +
+                (p.name !== "default" ? button("remove", "删除", p.name, "danger link") : "")
+              : ""),
+        ]),
+      );
+      break;
+    case "history":
+      table(
+        "近期操作",
+        ["时间", "资源", "操作", "项目"],
+        data.events
+          .filter((e) => e.project === project)
+          .map((e) => [dates(e.at), esc(e.name), esc(actions[e.action] || e.action), esc(e.project)]),
+      );
+  }
+}
+
+function show(title: string, html: string, wide = false) {
+  consoleID = "";
+  modal.className = wide ? "wide" : "";
+  modal.innerHTML = `<div class="dialogtitle"><h2>${esc(title)}</h2>${button("close", "关闭", "", "icon", "close")}</div>${html}`;
+  if (!modal.open) modal.showModal();
+}
+const field = (title: string, name: string, defaultValue = "", type = "text") =>
+  `<label>${title}<input required name="${name}" value="${esc(defaultValue)}" ${type === "text" ? 'maxlength="40" pattern="[a-zA-Z0-9][a-zA-Z0-9_\\-]{0,39}"' : 'type="number" min="1"'}></label>`;
+const form = (name: string, children: string, submit: string) =>
+  `<form id="${name}">${children}<div class="buttons">${button("close", "取消")}<button class="primary">${submit}</button></div></form>`;
+function createInstance(image: string) {
+  const nets = Array.from(new Set(["default", ...items.map((d) => d.network)]));
+  if (!images.length) {
+    toast("请先在 ReefVirt 镜像目录里添加 .bin 或 .linux 镜像");
+    return;
+  }
+  show(
+    "创建实例",
+    form(
+      "instanceForm",
+      `<p>项目 · ${esc(project)}</p>` +
+        field("实例名称", "name") +
+        `<label>启动镜像<select id="image" name="image">${options(images)}</select></label>
+  <label>实例规格<select name="flavor">${data.flavors.map((f) => `<option value="${esc(f.name)}" ${f.memoryMiB === 64 ? "selected" : ""}>${esc(f.name)} · 1 vCPU / ${f.memoryMiB} MiB 内存 / ${f.diskMiB} MiB 磁盘</option>`).join("")}</select></label>` +
+        field("虚拟网络", "network", "default").replace("<input", "<input list='nets'") +
+        `<datalist id="nets">${options(nets)}</datalist>
+  <small>相同项目、节点及网络名的实例可互发数据帧。仅运行你信任的镜像。</small>`,
+      "创建并启动",
+    ),
+  );
+  if (image) $<HTMLSelectElement>("image").value = image;
+}
+
+function details(d: VM) {
+  const on = d.state === "running" || d.state === "paused";
+  const attr = (label: string, value: string) => `<dt>${label}</dt><dd>${esc(value)}</dd>`;
+  show(
+    d.name,
+    `<div class="details">${status(d.state)}<dl>${
+      attr("实例 ID", d.id) +
+      attr("创建时间", dates(d.created)) +
+      attr("镜像", d.image) +
+      attr("宿主 / 网络", d.host + " / " + d.network) +
+      attr("内存", d.memoryMiB + " MiB") +
+      attr("磁盘", d.diskMiB + " MiB" + (d.snapshot ? " · 已有快照" : "")) +
+      attr("CPU 用时", (d.cpuNs / 1e9).toFixed(2) + " s") +
+      attr("发送 / 接收", d.txBytes + " B / " + d.rxBytes + " B")
+    }</dl>
+ ${d.error ? `<p class="error">${esc(d.error)}</p>` : ""}
+ <div class="buttons">${button("console", "串口控制台", d.id, "primary", "terminal")}
+ ${(on ? [d.state === "paused" ? "resume" : "pause", "restart", "stop"] : ["start", "snapshot", ...(d.snapshot ? ["restore"] : []), "delete"]).map((a) => button(a, actions[a]!, d.id, ["delete", "stop"].includes(a) ? "danger" : "")).join("")}</div>
+ <small>关机后可创建或恢复磁盘快照。快照仅包含数据盘。</small></div>`,
+  );
+}
+async function updateConsole() {
+  const id = consoleID;
+  if (!id) return;
+  try {
+    const r = await api<{ text: string }>(`instances/${id}/console`);
+    if (consoleID !== id || !modal.open) return;
+    const pre = $("output");
+    const follow = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 36;
+    const text = r.text.replace(/\x1b\[[\d;?]*[a-zA-Z]/g, "");
+    if (text !== pre.textContent) {
+      pre.textContent = text;
+      if (follow) pre.scrollTop = pre.scrollHeight;
+    }
+  } catch (e) {
+    if (consoleID === id) {
+      consoleID = "";
+      toast((e as Error).message);
+    }
+  }
+}
+function terminal(d: VM) {
+  show(
+    "串口控制台 · " + d.name,
+    `<pre id="output"></pre><form id="serial"><input name="text" autocomplete="off" aria-label="串口输入" placeholder="输入命令，按 Enter 发送" maxlength="512"><button class="primary">发送</button></form>`,
+    true,
+  );
+  consoleID = d.id;
+  void updateConsole();
+}
+function go(p: string) {
+  page = p;
+  search.value = "";
+  filter.value = "";
+  $("shell").classList.remove("open");
+  draw();
+}
+function changeProject(name: string) {
+  project = name;
+  sessionStorage.setItem("shoal.project", name);
+  items = data.instances.filter((d) => d.project === name);
+  go("instances");
+  void refresh();
+}
+function keyDialog(key: string) {
+  show(
+    "项目访问令牌",
+    `<div class="details"><p>请立即保存。关闭后无法再次查看，重置会让旧令牌失效。</p><textarea readonly aria-label="访问令牌">${esc(key)}</textarea></div>`,
+  );
+}
+async function act(op: string, id: string) {
+  const d = items.find((v) => v.id === id);
+  const isProject = ["remove", "rotate"].includes(op);
+  if (!isProject && !d) throw Error("实例已变更，请刷新");
+  const warnings: Record<string, string> = {
+    delete: "这将同时永久删除磁盘和快照。",
+    restore: "当前磁盘内容会被快照覆盖。",
+    snapshot: "已有的快照将被覆盖。",
+    remove: "仅能删除空项目，访问令牌会失效。",
+    rotate: "旧访问令牌将立即失效。",
+    stop: "未写入磁盘的数据会丢失。",
+    restart: "未写入磁盘的数据会丢失。",
+  };
+  if (warnings[op] && !confirm(`确认${actions[op]}「${isProject ? id : d?.name}」？${warnings[op]}`)) return;
+  const del = op === "delete" || op === "remove";
+  const path = (isProject ? "projects/" : "instances/") + id + (del ? "" : "/" + op);
+  const result = await api<{ token?: string }>(path, del ? "DELETE" : "POST");
+  modal.close();
+  if (result.token) keyDialog(result.token);
+  else toast(actions[op] + "成功");
+  await refresh();
+}
+async function safely(run: () => Promise<void>) {
+  if (busy) return;
+  busy = true;
+  try {
+    await run();
+  } catch (e) {
+    toast((e as Error).message);
+  } finally {
+    busy = false;
+  }
+}
+document.addEventListener("click", (e) => {
+  if (!(e.target as Element).closest("aside,[data-do=menu]")) $("shell").classList.remove("open");
+  const el = (e.target as Element).closest<HTMLButtonElement>("button[data-do]");
+  if (!el) return;
+  const { do: op, id = "" } = el.dataset;
+  const d = items.find((v) => v.id === id);
+  switch (op) {
+    case "menu":
+      $("shell").classList.toggle("open");
+      break;
+    case "refresh":
+      void refresh();
+      break;
+    case "logout":
+      logout();
+      location.reload();
+      break;
+    case "switch":
+      changeProject(id);
+      break;
+    case "nav":
+      go(id);
+      break;
+    case "close":
+      modal.close();
+      break;
+    case "new":
+      createInstance(id);
+      break;
+    case "upload":
+      show(
+        "导入镜像",
+        form(
+          "imageForm",
+          `<label>计算节点<select required name="node">${options(data.hosts.filter((h) => h.online).map((h) => h.name))}</select></label>
+        <label>RV32IMA 镜像<input required id="upload" type="file" accept=".bin,.linux"></label>
+        <small>仅上传可信的裸机程序 (.bin) 或 Linux NOMMU 内核 (.linux)，上限 64 MiB。镜像对该节点上的所有项目可见，不覆盖已有文件。</small>`,
+          "导入",
+        ),
+      );
+      break;
+    case "details":
+      if (d) details(d);
+      break;
+    case "console":
+      if (d) terminal(d);
+      break;
+    case "add":
+      show(
+        "创建项目",
+        form(
+          "projectForm",
+          field("项目名称", "name") +
+            field("实例上限", "limit", "8", "number") +
+            field("内存配额 (MiB)", "memoryMiB", "512", "number") +
+            field("存储配额 (MiB)", "storageMiB", "1024", "number"),
+          "创建并生成令牌",
+        ),
+      );
+      break;
+    default:
+      if (op) void safely(() => act(op, id));
+  }
+});
+document.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const form = e.target as HTMLFormElement;
+  const b = Object.fromEntries(new FormData(form)) as Record<string, string>;
+  void safely(async () => {
+    switch (form.id) {
+      case "auth":
+        token = b.token!.trim();
+        $("loginError").textContent = "";
+        await refresh();
+        form.reset();
+        return;
+      case "imageForm": {
+        const file = $<HTMLInputElement>("upload").files?.[0];
+        if (
+          !file ||
+          file.size < 4 ||
+          file.size > 64 * 1024 * 1024 ||
+          !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,80}\.(bin|linux)$/.test(file.name)
+        )
+          throw Error("请检查文件大小和名称。文件名可使用英文字母、数字、点、下划线和连字符。");
+        const info = await api<{ sha256: string }>(`images/${b.node}/${file.name}`, "PUT", file);
+        modal.close();
+        toast("镜像已导入 · SHA-256 " + info.sha256.slice(0, 12) + "…");
+        break;
+      }
+      case "instanceForm":
+        await api("instances", "POST", { project, ...b });
+        modal.close();
+        page = "instances";
+        filter.value = "";
+        search.value = "";
+        toast("实例已创建");
+        break;
+      case "serial":
+        await api(`instances/${consoleID}/console`, "POST", { text: b.text + "\r" });
+        form.reset();
+        return;
+      case "projectForm": {
+        const r = await api<{ token: string }>("projects", "POST", {
+          name: b.name,
+          limit: Number(b.limit),
+          memoryMiB: Number(b.memoryMiB),
+          storageMiB: Number(b.storageMiB),
+        });
+        keyDialog(r.token);
+        break;
+      }
+    }
+    await refresh();
+  });
+});
+modal.addEventListener("close", () => {
+  consoleID = "";
+});
+search.addEventListener("input", renderTable);
+filter.addEventListener("change", renderTable);
+select.addEventListener("change", () => changeProject(select.value));
+for (const [action, name] of Object.entries({ logout: "logout", refresh: "reload", menu: "menu" })) {
+  document.querySelector(`[data-do="${action}"]`)!.innerHTML = icon(name);
+}
+search.parentElement!.insertAdjacentHTML("afterbegin", icon("search"));
+$("tide").innerHTML = Array.from(
+  { length: 48 },
+  (_, i) => `<path d="M-30 ${315 + i * 6} C 220 ${140 + i * 4}, 350 ${640 + i}, 710 ${100 + i * 10}" />`,
+).join("");
+if (token) void refresh();
+else logout();
+setInterval(() => {
+  if (token && !document.hidden && !busy && !modal.open) void refresh();
+}, 5000);
+setInterval(() => {
+  if (consoleID && !document.hidden) void updateConsole();
+}, 850);
