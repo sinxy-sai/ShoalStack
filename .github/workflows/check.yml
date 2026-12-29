@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: sinxy-sai/ReefVirt
-          ref: ab3689140969b361f37fe4d3cc978071c0c9aac9
+          ref: 54f1d90bee22fca80c6f92c8213824cb4f821d43
           path: ReefVirt
           persist-credentials: false
       - uses: actions/setup-node@v4

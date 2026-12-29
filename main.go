@@ -58,6 +58,7 @@ func acquire(ctx context.Context, f *os.File, standby bool) error {
 func run() error {
 	s := server{agents: map[string]agent{}, sockets: map[string]string{}}
 	standby := flag.Bool("standby", false, "wait for exclusive control directory ownership")
+	flag.Func("floating-ips", "comma-separated list of operator-owned IPv4 addresses", s.addIPs)
 	addr := flag.String("listen", "127.0.0.1:3000", "HTTP address")
 	flag.StringVar(&s.dir, "state", "state", "private directory for project configuration and tokens")
 	paths := map[string]bool{}

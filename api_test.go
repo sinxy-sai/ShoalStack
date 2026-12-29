@@ -354,6 +354,7 @@ func TestStackX86(t *testing.T) {
 	check(t, request(s, token, "POST", vm+"/console", map[string]string{"text": "uname -m\r"}), 200)
 	waitText(t, s, token, vm, "uname -m\r\nx86_64")
 	post := func(op string, b any, want int) { check(t, request(s, token, "POST", vm+"/"+op, b), want) }
+	testPublicIngress(t, s, token, vm, post)
 	post("enable-recovery", nil, 200)
 	post("console", map[string]string{"text": "echo shoal-live >/tmp/marker; echo saved-ok\r"}, 200)
 	waitText(t, s, token, vm, "\r\nsaved-ok")
@@ -378,6 +379,7 @@ func TestStackX86(t *testing.T) {
 		waitText(t, s, token, vm, "\r\nshoal-live")
 	}
 	post("disable-recovery", nil, 200)
+	testPeerLinux(t, s, token, vm)
 	check(t, request(s, token, "POST", vm+"/stop", nil), 200)
 	check(t, request(s, token, "DELETE", vm, nil), 200)
 }
