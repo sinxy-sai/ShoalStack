@@ -36,6 +36,7 @@ if [[ "$mode" == test && -n "${SHOAL_TEST_LINUX:-}" ]]; then
   cp "$PWD/state/images/linux-6_1.linux" "$root/images/"
 fi
 args=()
+if [[ "$mode" == test || -n "${SHOAL_TWO_NODES:-}" ]]; then args+=(-fabric "$root/fabric"); fi
 if [[ -n "${TEST_QEMU:-}" ]]; then
   args+=(-qemu "$TEST_QEMU")
   if [[ "$mode" == test ]]; then
@@ -68,6 +69,7 @@ fi
 if [[ "$mode" == test ]]; then
   SHOAL_TEST_PEER="$peer" SHOAL_TEST_SOCKET="$sock" go test -race -count=1 -run '^TestStack' -v .
 else
+  if [[ -n "${SHOAL_FLOATING_IPS:-}" ]]; then hosts+=(-floating-ips "$SHOAL_FLOATING_IPS"); fi
   ./bin/shoalstack "${hosts[@]}" -state "$root/control" -listen "${LISTEN:-127.0.0.1:3000}" &
   cloud=$!
   wait "$cloud"
