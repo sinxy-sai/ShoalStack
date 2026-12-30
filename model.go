@@ -26,7 +26,10 @@ type machine struct {
 	Disk    int    `json:"diskMiB"`
 }
 type instance struct {
-	Accelerator string `json:"accelerator,omitempty"`
+	Ingress     *ingress `json:"ingress,omitempty"`
+	AutoRecover bool     `json:"autoRecover,omitempty"`
+	Desired     bool     `json:"desiredRunning,omitempty"`
+	Accelerator string   `json:"accelerator,omitempty"`
 	machine
 	Host     string `json:"host"`
 	State    string `json:"state"`
@@ -39,6 +42,7 @@ type instance struct {
 	Rx       uint64 `json:"rxBytes"`
 }
 type host struct {
+	Fabric    string   `json:"fabric,omitempty"`
 	Name      string   `json:"name"`
 	Online    bool     `json:"online"`
 	Memory    int      `json:"memoryMiB"`

@@ -17,13 +17,17 @@ import (
 )
 
 type server struct {
+	pool []string
 	// Serialize mutating calls across the quota check and host reservation.
 	mu         sync.RWMutex
 	agents     map[string]agent
+	sockets    map[string]string
 	db         registry
 	dir, admin string
 }
 type overview struct {
+	Groups    []securityGroup `json:"securityGroups"`
+	Addresses []address       `json:"floatingIPs"`
 	inventory
 	Admin    bool      `json:"admin"`
 	Projects []project `json:"projects"`
@@ -49,6 +53,18 @@ func (s *server) project(name string) *project {
 }
 func (s *server) summary(v inventory, scope string) overview {
 	o := overview{Admin: scope == "", inventory: v, Flavors: flavors, Events: []event{}}
+	o.Groups = []securityGroup{}
+	o.Addresses = []address{}
+	for _, g := range s.db.Groups {
+		if scope == "" || g.Project == scope {
+			o.Groups = append(o.Groups, g)
+		}
+	}
+	for _, a := range s.db.Addresses {
+		if scope == "" || a.Project == scope {
+			o.Addresses = append(o.Addresses, a)
+		}
+	}
 	for _, p := range s.db.Projects {
 		if scope == "" || scope == p.Project.Name {
 			o.Projects = append(o.Projects, p.Project)
@@ -64,7 +80,7 @@ func (s *server) summary(v inventory, scope string) overview {
 		o.Instances = slices.DeleteFunc(o.Instances, func(d instance) bool { return d.Project != scope })
 		// Expose image names, not other tenants' allocation counters.
 		for i, h := range o.Hosts {
-			o.Hosts[i] = host{Name: h.Name, Online: h.Online, Images: h.Images}
+			o.Hosts[i] = host{Name: h.Name, Fabric: h.Fabric, Online: h.Online, Images: h.Images}
 		}
 	}
 	return o
@@ -124,7 +140,7 @@ func (s *server) launch(ctx context.Context, v inventory, c create) (instance, e
 func (s *server) routes() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("PUT /api/v1/images/{host}/{name}", s.importImage)
-	for _, path := range []string{"POST /api/v1/volumes", "POST /api/v1/volumes/{id}/{action}", "DELETE /api/v1/volumes/{id}", "GET /api/v1/overview", "POST /api/v1/projects", "POST /api/v1/projects/{project}/rotate",
+	for _, path := range []string{"POST /api/v1/security-groups", "DELETE /api/v1/security-groups/{tenant}/{group}", "POST /api/v1/floating-ips", "DELETE /api/v1/floating-ips/{ip}", "POST /api/v1/volumes", "POST /api/v1/volumes/{id}/{action}", "DELETE /api/v1/volumes/{id}", "GET /api/v1/overview", "POST /api/v1/projects", "POST /api/v1/projects/{project}/rotate",
 		"DELETE /api/v1/projects/{project}", "POST /api/v1/instances", "GET /api/v1/instances/{id}/console",
 		"POST /api/v1/instances/{id}/{action}", "DELETE /api/v1/instances/{id}"} {
 		m.HandleFunc(path, s.handle)
@@ -192,6 +208,9 @@ func (s *server) dispatch(r *http.Request, b []byte) (any, int, error) {
 		return s.manage(ctx, name, r.Method == "DELETE")
 	}
 	v := s.scan(ctx)
+	if strings.HasPrefix(r.URL.Path, "/api/v1/security-groups") || strings.HasPrefix(r.URL.Path, "/api/v1/floating-ips") {
+		return s.networkRoute(r, b, v, scope)
+	}
 	if strings.HasPrefix(r.URL.Path, "/api/v1/volumes") {
 		return s.volumeRoute(r, b, v, scope)
 	}
@@ -246,7 +265,20 @@ func (s *server) dispatch(r *http.Request, b []byte) (any, int, error) {
 			}
 			in = req
 		}
-	case "start", "stop", "restart", "resume", "pause", "restore", "discard-snapshot":
+	case "enable-recovery", "disable-recovery", "start", "stop", "restart", "resume", "pause", "restore", "discard-snapshot":
+	case "associate", "disassociate":
+		return s.associate(ctx, d, v, action, b)
+	case "migrate":
+		var req struct {
+			Host string `json:"host"`
+		}
+		if !decode(b, &req) || req.Host == d.Host || s.sockets[req.Host] == "" {
+			return nil, 400, errors.New("invalid migration target")
+		}
+		if !v.complete() || d.State != "running" || !strings.HasSuffix(d.Image, ".x86") || v.place(d.machine, req.Host) == "" || slices.ContainsFunc(v.Volumes, func(vol volume) bool { return vol.Attached == d.ID }) {
+			return nil, 409, errors.New("require running x86 without a volume and a compatible destination")
+		}
+		in = map[string]string{"target": s.sockets[req.Host]}
 	case "snapshot":
 		if !v.complete() {
 			return nil, 409, errors.New("inventory incomplete")
@@ -295,7 +327,7 @@ func (s *server) manage(ctx context.Context, name string, remove bool) (any, int
 	out := map[string]string{}
 	if remove {
 		v := s.scan(ctx)
-		if name == "default" || !v.complete() || slices.ContainsFunc(v.Volumes, func(v volume) bool { return v.Project == name }) || slices.ContainsFunc(v.Instances, func(d instance) bool { return d.Project == name }) {
+		if name == "default" || slices.ContainsFunc(s.db.Addresses, func(a address) bool { return a.Project == name }) || slices.ContainsFunc(s.db.Groups, func(g securityGroup) bool { return g.Project == name }) || !v.complete() || slices.ContainsFunc(v.Volumes, func(v volume) bool { return v.Project == name }) || slices.ContainsFunc(v.Instances, func(d instance) bool { return d.Project == name }) {
 			return nil, 409, errors.New("require complete inventory and an empty non-default project")
 		}
 		s.db.Projects = slices.Delete(s.db.Projects, i, i+1)

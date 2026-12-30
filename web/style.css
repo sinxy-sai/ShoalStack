@@ -869,3 +869,43 @@ pre {
     min-width: 38px;
   }
 }
+@media (max-width: 700px) {
+  .resources thead {
+    display: none;
+  }
+  .resources table,
+  .resources tbody {
+    display: block;
+  }
+  .resources tr {
+    display: grid;
+    gap: 9px;
+    padding: 15px;
+    border-top: 1px solid var(--line);
+  }
+  .resources td,
+  .resources td:first-child,
+  .resources td:last-child {
+    display: flex;
+    justify-content: space-between;
+    gap: 14px;
+    text-align: right;
+    padding: 0;
+    border: none;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .resources td::before {
+    content: attr(data-label);
+    color: var(--muted);
+    text-align: left;
+    flex: 0 0 32%;
+  }
+  .resources td:last-child {
+    align-items: center;
+  }
+  .resources td:last-child button {
+    min-height: 38px;
+    padding-inline: 8px;
+  }
+}

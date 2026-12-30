@@ -10,7 +10,12 @@ type Volume = {
   attachedTo?: string;
 };
 type Flavor = { cpus: number; name: string; memoryMiB: number; diskMiB: number };
+type Rule = { protocol: string; port: number; guestPort: number };
+type Group = { project: string; name: string; rules: Rule[] };
 type VM = Flavor & {
+  ingress?: { ip: string; group: string; rules: Rule[] };
+  autoRecover?: boolean;
+  desiredRunning?: boolean;
   accelerator?: string;
   id: string;
   project: string;
@@ -27,6 +32,7 @@ type VM = Flavor & {
   error?: string;
 };
 type Host = {
+  fabric?: string;
   name: string;
   online: boolean;
   images: string[] | null;
@@ -38,6 +44,8 @@ type Host = {
   usedDiskMiB: number;
 };
 type Overview = {
+  securityGroups: Group[];
+  floatingIPs: { ip: string; project: string }[];
   volumes: Volume[];
   admin: boolean;
   projects: Project[];
@@ -65,6 +73,15 @@ const states: Record<string, string> = {
   online: "在线",
 };
 const actions: Record<string, string> = {
+  migrate: "在线迁移",
+  "enable-recovery": "启用自动恢复",
+  "disable-recovery": "关闭自动恢复",
+  associate: "绑定弹性 IP",
+  disassociate: "解绑弹性 IP",
+  "group-create": "创建安全组",
+  "group-delete": "删除安全组",
+  "ip-allocate": "分配弹性 IP",
+  "ip-release": "释放弹性 IP",
   "volume-create": "创建硬盘",
   "volume-attach": "挂载硬盘",
   "volume-detach": "卸载硬盘",
@@ -88,6 +105,8 @@ const pages: Record<string, string> = {
   image: "镜像",
   disk: "云硬盘",
   network: "虚拟网络",
+  addresses: "弹性 IP",
+  groups: "安全组",
   host: "计算节点",
   project: "项目与配额",
   history: "操作记录",
@@ -213,13 +232,17 @@ function draw() {
   $("primary").innerHTML =
     page === "instances"
       ? button("new", "创建实例", "", "primary", "plus")
-      : page === "disk"
-        ? button("newVolume", "创建云硬盘", "", "primary", "plus")
-        : page === "project" && data.admin
-          ? button("add", "创建项目", "", "primary", "plus")
-          : page === "image" && data.admin
-            ? button("upload", "导入镜像", "", "primary", "plus")
-            : "";
+      : page === "addresses"
+        ? button("allocate", "分配弹性 IP", "", "primary", "plus")
+        : page === "groups"
+          ? button("newGroup", "创建安全组", "", "primary", "plus")
+          : page === "disk"
+            ? button("newVolume", "创建云硬盘", "", "primary", "plus")
+            : page === "project" && data.admin
+              ? button("add", "创建项目", "", "primary", "plus")
+              : page === "image" && data.admin
+                ? button("upload", "导入镜像", "", "primary", "plus")
+                : "";
   const p = data.projects.find((p) => p.name === project)!;
   const sum = (f: (d: VM) => number) => items.reduce((s, d) => s + f(d), 0);
   $("stats").hidden = page !== "instances";
@@ -248,19 +271,27 @@ function draw() {
     );
   search.parentElement!.hidden = page !== "instances";
   filter.hidden = page !== "instances";
-  $("foot").textContent = "ShoalStack   /   ReefVirt   /   MinnowVM     ·     RV32IMA";
+  $("foot").textContent = "ShoalStack   /   ReefVirt   /   MinnowVM     ·     RV32IMA + x86_64";
   renderTable();
 }
 function table(title: string, headers: string[], rows: string[][], empty = "暂无数据") {
   $("caption").innerHTML = esc(title) + ` <small>${rows.length}</small>`;
   const html = rows.length
-    ? `<div class="scroll"><table><thead><tr>${headers.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((t) => `<td>${t}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`
+    ? `<div class="scroll"><table><thead><tr>${headers.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((t, i) => `<td data-label="${esc(headers[i])}">${$("content").classList.contains("resources") ? `<div>${t}</div>` : t}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`
     : `<div class="empty">${icon(page)}<h3>${esc(empty)}</h3>${!items.length && page === "instances" ? "<p>从镜像启动第一台云主机，即可在这里查看状态与串口输出。</p>" : ""}</div>`;
   if ($("content").innerHTML !== html) $("content").innerHTML = html;
+}
+function segment(d: VM) {
+  const fabric = data.hosts.find((h) => h.name === d.host)?.fabric;
+  return (fabric ? "fabric-" + fabric : "host-" + d.host) + "/" + d.network;
+}
+function groups() {
+  return data.securityGroups.filter((g) => g.project === project);
 }
 function renderTable() {
   if (!data) return;
   $("content").classList.toggle("machines", page === "instances");
+  $("content").classList.toggle("resources", ["groups", "addresses", "disk", "network"].includes(page));
   const rows = items.filter(
     (d) =>
       (!filter.value || d.state === filter.value) &&
@@ -339,15 +370,56 @@ function renderTable() {
         "请在计算节点的镜像目录中添加 .bin、.linux 或配对的 .x86 和 .initrd 文件",
       );
       break;
+    case "addresses":
+      table(
+        "弹性 IP",
+        ["地址", "实例", "计算节点", "安全组", "操作"],
+        data.floatingIPs
+          .filter((a) => a.project === project)
+          .map((a) => {
+            const d = items.find((d) => d.ingress?.ip === a.ip);
+            return [
+              esc(a.ip),
+              esc(d?.name ?? "未绑定"),
+              esc(d?.host ?? "—"),
+              esc(d?.ingress?.group ?? "—"),
+              d
+                ? button("unbind", "解绑", d.id, "link")
+                : button("bind", "绑定", a.ip, "link") + button("release", "释放", a.ip, "link danger"),
+            ];
+          }),
+        "请先由管理员配置地址池，再为项目分配地址",
+      );
+      break;
+    case "groups":
+      table(
+        "安全组 · 弹性 IP 入站",
+        ["名称", "放行规则（宿主端口 → 客机端口）", "关联实例", "操作"],
+        groups().map((g) => [
+          esc(g.name),
+          g.rules
+            .map((r) => esc(r.protocol.toUpperCase() + " " + r.port + " → " + r.guestPort))
+            .join("<br>") || "全部拒绝",
+          esc(
+            items
+              .filter((d) => d.ingress?.group === g.name)
+              .map((d) => d.name)
+              .join(", ") || "—",
+          ),
+          button("dropGroup", "删除", g.name, "link danger"),
+        ]),
+        "未配置规则的弹性 IP 默认拒绝入站",
+      );
+      break;
     case "network":
       table(
         "项目内虚拟交换网络",
         ["网络名称", "计算节点", "实例", "发送", "接收", "操作"],
-        Array.from(new Map(items.map((i) => [i.host + "/" + i.network, i])).values()).map((member) => {
-          const vm = items.filter((i) => i.network === member.network && i.host === member.host);
+        Array.from(new Map(items.map((i) => [segment(i), i])).values()).map((member) => {
+          const vm = items.filter((i) => segment(i) === segment(member));
           return [
             pill(member.network),
-            esc(member.host),
+            esc([...new Set(vm.map((d) => d.host))].join(", ")),
             esc(vm.map((i) => i.name).join(", ")),
             vm.reduce((s, d) => s + d.txBytes, 0) + " B",
             vm.reduce((s, d) => s + d.rxBytes, 0) + " B",
@@ -430,7 +502,7 @@ function createInstance(image: string, neighbor?: VM) {
         `<label>计算节点<select id="node" name="host"></select></label>` +
         field("虚拟网络", "network", neighbor?.network ?? "default").replace("<input", "<input list='nets'") +
         `<datalist id="nets">${options(nets)}</datalist>
-  <small>相同项目、节点及网络名的实例可互发数据帧。仅运行你信任的镜像。</small>`,
+  <small>同一项目和网络下，配置了共享交换网络的节点可以互通。仅运行你信任的镜像。</small>`,
       "创建并启动",
     ),
   );
@@ -470,6 +542,11 @@ function details(d: VM) {
       attr("实例 ID", d.id) +
       attr("创建时间", dates(d.created)) +
       attr("镜像", d.image) +
+      attr(
+        "自动恢复",
+        d.autoRecover ? (d.desiredRunning ? "已启用 · 保持运行" : "已启用 · 已停机") : "已关闭",
+      ) +
+      attr("弹性 IP", d.ingress ? d.ingress.ip + " · " + d.ingress.group : "未绑定") +
       attr("处理器", d.cpus + " vCPU · " + (d.accelerator?.toUpperCase() ?? "RV32IMA")) +
       attr("宿主 / 网络", d.host + " / " + d.network) +
       attr("内存", d.memoryMiB + " MiB") +
@@ -479,7 +556,7 @@ function details(d: VM) {
     }</dl>
  ${d.error ? `<p class="error">${esc(d.error)}</p>` : ""}
  <div class="buttons">${button("console", "串口控制台", d.id, "primary", "terminal")}
- ${(on ? [d.state === "paused" ? "resume" : "pause", "restart", "stop"] : ["start", "snapshot", ...(d.snapshot ? ["restore", "discard-snapshot"] : []), "delete"]).map((a) => button(a, actions[a]!, d.id, ["delete", "stop", "discard-snapshot"].includes(a) ? "danger" : "")).join("")}</div>
+ ${button(d.autoRecover ? "disable-recovery" : "enable-recovery", d.autoRecover ? "关闭自动恢复" : "启用自动恢复", d.id)} ${d.state === "running" && d.accelerator ? button("migrate", "在线迁移", d.id) : ""} ${(on ? [d.state === "paused" ? "resume" : "pause", "restart", "stop"] : ["start", "snapshot", ...(d.snapshot ? ["restore", "discard-snapshot"] : []), "delete"]).map((a) => button(a, actions[a]!, d.id, ["delete", "stop", "discard-snapshot"].includes(a) ? "danger" : "")).join("")}</div>
  <small>关机后可创建或恢复磁盘快照。快照仅包含实例盘，不包含独立卷。</small></div>`,
   );
 }
@@ -598,6 +675,72 @@ document.addEventListener("click", (e) => {
     case "neighbor":
       if (d) createInstance("", d);
       break;
+    case "newGroup":
+      show(
+        "创建安全组",
+        form(
+          "groupForm",
+          field("名称", "name") +
+            '<label>入站规则<textarea name="rules" rows="4" placeholder="tcp 18080 80&#10;udp 1053 53"></textarea></label><small>每行填写协议、宿主端口和客机端口，用空格分隔。允许 TCP 或 UDP，宿主端口从 1024 开始。最多 16 条，留空拒绝所有入站。规则对能到达弹性 IP 的所有来源生效。</small>',
+          "创建",
+        ),
+      );
+      break;
+    case "allocate":
+      void safely(async () => {
+        await api("floating-ips", "POST", { project });
+        await refresh();
+      });
+      break;
+    case "dropGroup":
+    case "release":
+    case "unbind": {
+      const del = op !== "unbind";
+      if (
+        !confirm(
+          (op === "unbind"
+            ? "解绑弹性 IP，停止新的转发连接"
+            : op === "release"
+              ? "释放弹性 IP " + id
+              : "删除安全组 " + id) + "？",
+        )
+      )
+        break;
+      void safely(async () => {
+        await api(
+          op === "dropGroup"
+            ? "security-groups/" + project + "/" + id
+            : op === "release"
+              ? "floating-ips/" + id
+              : "instances/" + id + "/disassociate",
+          del ? "DELETE" : "POST",
+        );
+        await refresh();
+      });
+      break;
+    }
+    case "bind": {
+      const targets = items.filter((d) => d.image.endsWith(".x86") && !d.ingress);
+      if (!targets.length || !groups().length) {
+        toast("请先创建 x86 实例和安全组");
+        break;
+      }
+      show(
+        "绑定 " + id,
+        form(
+          "bindForm",
+          '<input name="ip" type="hidden" value="' +
+            esc(id) +
+            '"><label>实例<select required name="vm">' +
+            targets.map((d) => '<option value="' + esc(d.id) + '">' + esc(d.name) + "</option>").join("") +
+            '</select></label><label>安全组<select required name="group">' +
+            options(groups().map((g) => g.name)) +
+            "</select></label><small>绑定后将立即转发放行端口。请确认客机第二张网卡已配置 10.0.2.15。</small>",
+          "确认绑定",
+        ),
+      );
+      break;
+    }
     case "newVolume":
       show(
         "创建云硬盘",
@@ -662,6 +805,27 @@ document.addEventListener("click", (e) => {
         ),
       );
       break;
+    case "migrate": {
+      if (!d) break;
+      const nodes = data.hosts.filter((h) => h.online && h.name !== d.host && h.images?.includes(d.image));
+      if (!nodes.length) {
+        toast("没有其他已上线且含相同镜像的节点");
+        break;
+      }
+      if (volumes().some((v) => v.attachedTo === id)) {
+        toast("请先关机卸载本地卷，再启动并迁移");
+        break;
+      }
+      show(
+        "在线迁移 " + d.name,
+        form(
+          "moveForm",
+          `<input type="hidden" name="vm" value="${esc(id)}"><label>目标节点<select required name="host">${options(nodes.map((h) => h.name))}</select></label><small>仅支持同一文件系统上的同级节点。交接时会短暂停顿，已有连接可能中断。</small>`,
+          "迁移",
+        ),
+      );
+      break;
+    }
     case "details":
       if (d) details(d);
       break;
@@ -711,6 +875,30 @@ document.addEventListener("submit", (e) => {
         toast("镜像已导入 · SHA-256 " + info.sha256.slice(0, 12) + "…");
         break;
       }
+      case "groupForm": {
+        const rules = b
+          .rules!.trim()
+          .split("\n")
+          .filter((line) => line.trim())
+          .map((line) => {
+            const a = line.trim().split(/\s+/);
+            if (
+              a.length !== 3 ||
+              !["tcp", "udp"].includes(a[0]!.toLowerCase()) ||
+              !a.slice(1).every((n) => /^\d+$/.test(n) && Number(n) > 0 && Number(n) <= 65535) ||
+              Number(a[1]) < 1024
+            )
+              throw Error("请按示例填写规则，如 tcp 18080 80");
+            return { protocol: a[0]!.toLowerCase(), port: Number(a[1]), guestPort: Number(a[2]) };
+          });
+        await api("security-groups", "POST", { project, name: b.name, rules });
+        modal.close();
+        break;
+      }
+      case "bindForm":
+        await api("instances/" + b.vm + "/associate", "POST", { ip: b.ip, group: b.group });
+        modal.close();
+        break;
       case "volumeForm":
         await api("volumes", "POST", { project, ...b, diskMiB: Number(b.diskMiB) });
         modal.close();
@@ -718,6 +906,11 @@ document.addEventListener("submit", (e) => {
       case "attachForm":
         await api("volumes/" + b.volume + "/attach", "POST", { instance: b.instance });
         modal.close();
+        break;
+      case "moveForm":
+        await api("instances/" + b.vm + "/migrate", "POST", { host: b.host });
+        modal.close();
+        toast("已迁移至 " + b.host);
         break;
       case "instanceForm":
         await api("instances", "POST", { project, ...b });

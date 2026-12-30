@@ -21,8 +21,8 @@ ShoalStack 是一个面向 Linux 实验环境的轻量云控制平台。使用 G
 
 ```bash
 git clone --branch feature/x86-and-data-disk https://github.com/sinxy-sai/MinnowVM.git
-git clone --branch feature/qmp-and-volumes https://github.com/sinxy-sai/ReefVirt.git
-git clone --branch feature/x86-and-volumes https://github.com/sinxy-sai/ShoalStack.git
+git clone --branch feature/fabric-and-ingress https://github.com/sinxy-sai/ReefVirt.git
+git clone --branch feature/fabric-and-public-network https://github.com/sinxy-sai/ShoalStack.git
 cd ShoalStack
 make demo
 ```
@@ -58,11 +58,11 @@ make linux
 | --- | --- |
 | ShoalStack | 提供中文控制台、Bearer 令牌、项目与配额、镜像目录、实例规格、节点选择和最近 200 条管理操作记录 |
 | [ReefVirt](https://github.com/sinxy-sai/ReefVirt) | 每个节点管理一个私有 Unix 套接字、虚拟机定义、进程、端口、原始数据盘和离线快照 |
-| [MinnowVM](https://github.com/sinxy-sai/MinnowVM) | 在用户态解释单核 RV32IMA 指令，模拟 UART、CLINT、数据盘与数据报网卡，生成启动设备树 |
+| [MinnowVM](https://github.com/sinxy-sai/MinnowVM) | 自研 RV32IMA 解释器、UART、CLINT、磁盘和网卡，也可启动 QEMU x86_64 客机 |
 
 平台按镜像、可用运行槽位、空闲内存及磁盘过滤节点，再选择分配后内存占用比例最低的节点。节点状态并发读取，创建请求在单控制进程内串行预留资源。节点明确拒绝启动时尝试移除本次新建的定义，未得到确定回复时保留数据盘供核查，ReefVirt 拒绝移除活动实例。节点离线时仍可查看在线节点，平台暂停创建与快照操作，避免漏算配额。
 
-每个定义占用一份项目实例和内存配额，关机后仍计入。每张快照占用一份完整的磁盘额度。宿主只为运行和暂停的实例保留计算容量。每台客机固定 1 vCPU。
+每个定义占用一份项目实例和内存配额，关机后仍计入。每张快照占用一份完整的磁盘额度。宿主只为运行和暂停的实例保留计算容量。RV32 为 1 vCPU，t1.x86 为 2 vCPU。
 
 ### 单独部署控制平面
 
@@ -73,7 +73,7 @@ bin/shoalstack -listen 127.0.0.1:3000 -state state/control \
   -host reef-02=/srv/reef-02/reef.sock
 ```
 
-每个 `-host` 都应指向已运行的独立 ReefVirt 服务。两个服务可在一台机器上运行，使用不同的私有状态目录。虚拟网络的范围是节点、项目、网络名三者的组合。相同名称的跨节点网络没有自动互通。请为不同内容的镜像使用不同文件名。
+每个 `-host` 都应指向已运行的独立 ReefVirt 服务。两个服务可在一台机器上运行，使用不同的私有状态目录。虚拟网络默认限定在本地。启用共享交换网络后，同项目和同网络名的实例可跨节点互通。请为不同内容的镜像使用不同文件名。
 
 管理员可导入 4 B 至 64 MiB 的可信镜像、创建项目、生成或轮换项目令牌，也可删除已清空的非默认项目。项目令牌只在生成时展示一次，服务端只保存其摘要。控制台把当前令牌保存在当前标签页的 sessionStorage，退出登录时清除。节点镜像目录对项目共享。请勿在镜像中放置凭据。
 
@@ -111,15 +111,15 @@ SHOAL_TEST_LINUX=1 make integration
 
 `make test` 执行 TypeScript 构建、Go 静态检查、竞态检测，以及调度、配额并发、令牌轮换和失败回滚测试。`make integration` 使用临时状态目录和真实的下层进程，测试项目隔离、快照恢复、生命周期和串口。最后一条命令额外在 Linux 客机执行 `uname -a`。CI 固定到此次验收所用的两个下层提交。
 
-当前版本适用于可信实验环境。仅支持单控制进程、可访问的本地 Unix 套接字与单核 RV32IMA 客机。使用前请考虑以下限制。
+当前版本适用于可信实验环境。控制面通过本地 Unix 套接字访问代理，同一时间由一个进程负责写入。使用前请考虑以下限制。
 
 - 项目授权限制 API 访问。客机进程与服务以同一 Linux 用户运行，未针对恶意镜像加固。请勿直接暴露到公网。
-- 没有 OpenStack API、libvirt ABI 或 QEMU 参数兼容保证，暂未实现 分布式存储、跨节点网络及热迁移。
-- 关机和重启会强制结束进程，快照仅保留数据盘。应用需在操作前完成写入。磁盘配额按逻辑容量统计，管理员需另行监控宿主机的物理剩余空间。
+- 没有 OpenStack API、libvirt ABI 或 QEMU 参数兼容保证，暂未实现分布式存储。
+- 关机和重启会强制结束进程，快照仅保留实例盘。应用需在操作前完成写入。磁盘配额按逻辑容量统计，管理员需另行监控宿主机的物理剩余空间。
 
 ### 节点与快照操作
 
-创建请求可以传入 `"host":"reef-01"`，只使用指定节点。节点不可用、容量不足或缺少镜像时会拒绝请求。省略该字段或使用空字符串沿用自动调度。页面按项目、节点和网络名分别统计网络，点击「在此网络创建」可直接选择相同节点和网络。
+创建请求可以传入 `"host":"reef-01"`，只使用指定节点。节点不可用、容量不足或缺少镜像时会拒绝请求。省略该字段或使用空字符串沿用自动调度。页面按项目、网络名和交换网络标识统计网络，未启用互联的节点单独统计，点击「在此网络创建」可直接选择相同节点和网络。
 
 实例关机后可在详情里选择「删除快照」，对应 `POST /api/v1/instances/{id}/discard-snapshot`。该操作删除快照并释放相应项目和节点额度，不删除实例或当前磁盘。需要 ReefVirt 的快照回收接口和 MinnowVM 0.3 的启动握手。若没有收到确定的启动回复，请按错误消息中的节点与 ID 检查现有资源。
 
@@ -132,3 +132,28 @@ SHOAL_TEST_LINUX=1 make integration
 - POST /api/v1/volumes 接受 `{"name":"data","project":"default","host":"reef-01","diskMiB":16}`。
 - POST /api/v1/volumes/{id}/attach 或 detach 接受 `{"instance":"vm-..."}`。
 - GET /api/v1/overview 返回 volumes。DELETE /api/v1/volumes/{id} 永久删除未挂载卷。
+
+### 迁移、自动恢复和控制进程主备
+
+使用 `SHOAL_TWO_NODES=1 TEST_QEMU=/usr/bin/qemu-system-x86_64 make demo` 可在本机拉起两个代理。实例详情提供恢复策略和迁移入口，也可向 /api/v1/instances/{id}/migrate POST `{"host":"reef-02"}`。控制面只接受已配置的节点名称。迁移限同一文件系统内的同级代理目录，需兼容的 QEMU、相同镜像、相同加速器和运行中的 x86 客机。先卸载节点本地卷。交接时短暂停机，不保留旧串口历史及已有转发连接。
+
+对实例 POST enable-recovery 或 disable-recovery，选择是否在代理重启或客机进程异常退出后从磁盘重启。主动关机不会被拉起。在线迁移保留内存，与崩溃重启不同。
+
+在同一台 Linux 主机上可用相同的 -state、-host 和 -listen 参数启动两个控制进程，第二个附加 `-standby`。备进程等待独占锁，接管时重新加载项目和令牌，并绑定原地址。两个都加 -standby 时由先拿到锁的进程接管。仅防单个进程失效，不提供跨机器仲裁、磁盘复制和宿主故障容灾。make integration 会终止临时主进程并验证原项目令牌能通过备进程继续使用。
+
+### 项目网络、安全组与弹性 IP
+
+```bash
+SHOAL_TWO_NODES=1 SHOAL_FLOATING_IPS=127.0.0.2,127.0.0.3 \
+  TEST_QEMU=/usr/bin/qemu-system-x86_64 make demo
+```
+
+双节点演示自动建立本机共享交换网络。两台 x86 Linux 可分别执行 `ip addr add 192.168.91.1/24 dev eth0` 和 `ip addr add 192.168.91.2/24 dev eth0`，再用 ping 验证。另一种方式是给各 ReefVirt 节点配置双向认证的 TLS 网络，详见 ReefVirt 的 -mesh 说明。这只扩展数据网络，控制面仍需能访问各代理的 Unix 套接字。
+
+弹性 IP 从管理员通过 `-floating-ips` 预留给平台的宿主 IPv4 地址中分配。默认没有可用地址，示例仅在本机回环网段生效。控制台先在「安全组」创建 web，填入 `tcp 18080 8080`，然后在「弹性 IP」分配并绑定到 x86 实例和 web 组。示例客机的 eth1 已配置 10.0.2.15。启动 httpd 监听 8080 后可在本机访问 http://127.0.0.2:18080/ 。解绑后停止接受新连接，可把地址换绑到另一实例。
+
+- POST /api/v1/security-groups 接受 `{"project":"default","name":"web","rules":[{"protocol":"tcp","port":18080,"guestPort":8080}]}`。DELETE /api/v1/security-groups/{project}/{name} 删除未绑定的组。
+- POST /api/v1/floating-ips 接受 `{"project":"default"}`。DELETE /api/v1/floating-ips/{ip} 释放未绑定的地址。
+- POST /api/v1/instances/{id}/associate 接受 `{"ip":"127.0.0.2","group":"web"}`。POST /api/v1/instances/{id}/disassociate 解绑。
+
+安全组仅过滤弹性 IP 的 TCP/UDP 新入站端口，空规则默认拒绝。每组最多 16 条，宿主端口从 1024 开始。规则允许所有能到达该地址的来源。更改规则时可新建组，解绑再绑定。未实现公网路由宣告、来源网段过滤、项目内网防火墙或出站策略。请只使用授权给平台的地址和端口，并以宿主防火墙限制来源。
