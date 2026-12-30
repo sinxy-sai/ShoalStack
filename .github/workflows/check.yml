@@ -1,0 +1,33 @@
+name: Check ShoalStack
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          path: ShoalStack
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: sinxy-sai/MinnowVM
+          ref: 643f461c78288b7ce56eea939bc32853c4e79fc1
+          path: MinnowVM
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: sinxy-sai/ReefVirt
+          ref: 54f1d90bee22fca80c6f92c8213824cb4f821d43
+          path: ReefVirt
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - run: make -C ShoalStack test
+      - run: make -C ShoalStack integration

@@ -1,0 +1,5 @@
+/bin/
+/state/
+/node_modules/
+/web/dist/
+*.log
