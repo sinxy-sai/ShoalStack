@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -73,15 +75,21 @@ func TestPlacement(t *testing.T) {
 	b.UsedRAM = 16
 	v := inventory{Hosts: []host{a, b}}
 	m := machine{Image: "demo.bin", Disk: 16, Memory: 64}
-	if v.place(m) != "b" {
+	if v.place(m, "a") != "a" || v.place(m, "missing") != "" {
+		t.Fatal("explicit placement ignored")
+	}
+	if v.place(m, "") != "b" {
 		t.Fatal("did not choose least loaded host")
 	}
 	v.Hosts[1].UsedSlots = 4
-	if v.place(m) != "a" {
+	if v.place(m, "b") != "" {
+		t.Fatal("pinned request fell back to another node")
+	}
+	if v.place(m, "") != "a" {
 		t.Fatal("slot filter")
 	}
 	v.Hosts[0].Images = nil
-	if v.place(m) != "" {
+	if v.place(m, "") != "" {
 		t.Fatal("image filter")
 	}
 	v.Hosts[1].Online = false
@@ -106,7 +114,7 @@ func TestCleanupOnStartFailure(t *testing.T) {
 		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
 	s.agents["a"] = agent{"a", &http.Client{Transport: tr}}
-	check(t, request(s, s.admin, "POST", "instances", create{"default", "demo", "net", "demo.bin", "t1.nano"}), 409)
+	check(t, request(s, s.admin, "POST", "instances", create{"", "default", "demo", "net", "demo.bin", "t1.nano"}), 409)
 	if !strings.HasPrefix(deleted, "/v1/domains/vm-") {
 		t.Fatal("orphaned definition")
 	}
@@ -143,7 +151,7 @@ func TestQuotaConcurrency(t *testing.T) {
 	results := make(chan int, 2)
 	for _, id := range []string{"one", "two"} {
 		go func() {
-			results <- request(s, key, "POST", "instances", create{"blue", id, "net", "demo.bin", "t1.small"}).Code
+			results <- request(s, key, "POST", "instances", create{"", "blue", id, "net", "demo.bin", "t1.small"}).Code
 		}()
 	}
 	a, b := <-results, <-results
@@ -170,10 +178,10 @@ func TestStack(t *testing.T) {
 		t.Fatal(err)
 	}
 	createVM := func(name, image string) string {
-		w := request(s, token, "POST", "instances", create{"test", name, "lan", image, "t1.small"})
+		w := request(s, token, "POST", "instances", create{"reef", "test", name, "lan", image, "t1.small"})
 		check(t, w, 201)
 		var d instance
-		if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil || d.ID == "" {
+		if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil || d.ID == "" || d.Host != "reef" {
 			t.Fatal("no domain id")
 		}
 		return "instances/" + d.ID
@@ -194,6 +202,7 @@ func TestStack(t *testing.T) {
 	}
 	check(t, request(s, token, "POST", vm+"/console", map[string]string{"text": "after-#"}), 200)
 	waitText(t, s, token, vm, "after-2")
+	check(t, request(s, token, "POST", vm+"/discard-snapshot", nil), 409)
 	if os.Getenv("SHOAL_TEST_LINUX") != "" {
 		linux := createVM("linux", "linux-6_1.linux")
 		waitText(t, s, token, linux, "~ #")
@@ -201,6 +210,9 @@ func TestStack(t *testing.T) {
 		waitText(t, s, token, linux, "riscv32 GNU/Linux")
 	}
 	check(t, request(s, token, "POST", vm+"/stop", nil), 200)
+	check(t, request(s, other, "POST", vm+"/discard-snapshot", nil), 404)
+	check(t, request(s, token, "POST", vm+"/discard-snapshot", nil), 200)
+	check(t, request(s, token, "POST", vm+"/restore", nil), 409)
 	check(t, request(s, token, "DELETE", vm, nil), 200)
 	check(t, request(s, token, "GET", vm+"/console", nil), 404)
 }
@@ -249,5 +261,157 @@ func TestImageImport(t *testing.T) {
 		w := httptest.NewRecorder()
 		s.routes().ServeHTTP(w, r)
 		check(t, w, test.status)
+	}
+}
+
+func TestUnconfirmedStartPreservesDisk(t *testing.T) {
+	s := testServer(t)
+	tr := transport(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.Method == "DELETE":
+			t.Fatal("lost start reply must never destroy a disk")
+		case strings.HasSuffix(r.URL.Path, "/start"):
+			return nil, io.ErrUnexpectedEOF
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+	})
+	s.agents["node"] = agent{"node", &http.Client{Transport: tr}}
+	v := inventory{Hosts: []host{{Name: "node", Online: true, Slots: 1, Memory: 32, Storage: 10, Images: []string{"test.bin"}}}}
+	_, err := s.launch(context.Background(), v, create{"node", "default", "vm", "net", "test.bin", "t1.nano"})
+	if err == nil || !strings.Contains(err.Error(), "inspect vm-") {
+		t.Fatal("missing recovery ID", err)
+	}
+}
+
+func TestStackVolume(t *testing.T) {
+	sock := os.Getenv("SHOAL_TEST_SOCKET")
+	if sock == "" {
+		t.Skip("use make integration")
+	}
+	s := testServer(t)
+	s.agents["reef"] = connect("reef", sock)
+	token, _ := s.add(project{"portable", 2, 256, 48})
+	other, _ := s.add(project{"outsider", 2, 256, 48})
+	post := func(path string, in any, want int) *httptest.ResponseRecorder {
+		res := request(s, token, "POST", path, in)
+		check(t, res, want)
+		return res
+	}
+	spec := volume{Project: "portable", Name: "data", Host: "reef", Disk: 16}
+	var vol volume
+	if json.Unmarshal(post("volumes", spec, 201).Body.Bytes(), &vol) != nil || vol.ID == "" {
+		t.Fatal("create volume")
+	}
+	path := "volumes/" + vol.ID
+	check(t, request(s, other, "DELETE", path, nil), 404)
+	if strings.Contains(request(s, other, "GET", "overview", nil).Body.String(), vol.ID) {
+		t.Fatal("leak")
+	}
+	for i, name := range []string{"first", "second"} {
+		var d instance
+		if json.Unmarshal(post("instances", create{"reef", "portable", name, "lan", "harbor.bin", "t1.small"}, 201).Body.Bytes(), &d) != nil {
+			t.Fatal("launch")
+		}
+		vm := "instances/" + d.ID
+		spec.Name = "over"
+		spec.Disk = 17
+		post("volumes", spec, 409)
+		post(vm+"/stop", nil, 200)
+		ref := map[string]string{"instance": d.ID}
+		post(path+"/attach", ref, 200)
+		check(t, request(s, token, "DELETE", vm, nil), 409)
+		post(vm+"/start", nil, 200)
+		post(path+"/detach", ref, 409)
+		waitText(t, s, token, vm, "Data disk online")
+		post(vm+"/console", map[string]string{"text": []string{"+", "?"}[i]}, 200)
+		waitText(t, s, token, vm, "volume=1")
+		post(vm+"/stop", nil, 200)
+		post(path+"/detach", ref, 200)
+		check(t, request(s, token, "DELETE", vm, nil), 200)
+	}
+	check(t, request(s, token, "DELETE", path, nil), 200)
+}
+
+func TestStackX86(t *testing.T) {
+	sock := os.Getenv("SHOAL_TEST_SOCKET")
+	if sock == "" || os.Getenv("TEST_QEMU") == "" {
+		t.Skip("use TEST_QEMU and X86_IMAGES with make integration")
+	}
+	s := testServer(t)
+	s.agents["reef"] = connect("reef", sock)
+	peer := os.Getenv("SHOAL_TEST_PEER")
+	s.agents["peer"] = connect("peer", peer)
+	s.sockets = map[string]string{"peer": peer, "reef": sock}
+	token, _ := s.add(project{"pc", 2, 512, 128})
+	w := request(s, token, "POST", "instances", create{"reef", "pc", "linux", "lan", "debian.x86", "t1.x86"})
+	check(t, w, 201)
+	var d instance
+	if json.Unmarshal(w.Body.Bytes(), &d) != nil || d.CPUs != 2 || d.Accelerator == "" {
+		t.Fatal(w.Body.String())
+	}
+	vm := "instances/" + d.ID
+	waitText(t, s, token, vm, "GUEST-READY x86_64 CPUs=2")
+	check(t, request(s, token, "POST", vm+"/console", map[string]string{"text": "uname -m\r"}), 200)
+	waitText(t, s, token, vm, "uname -m\r\nx86_64")
+	post := func(op string, b any, want int) { check(t, request(s, token, "POST", vm+"/"+op, b), want) }
+	testPublicIngress(t, s, token, vm, post)
+	post("enable-recovery", nil, 200)
+	post("console", map[string]string{"text": "echo shoal-live >/tmp/marker; echo saved-ok\r"}, 200)
+	waitText(t, s, token, vm, "\r\nsaved-ok")
+	post("migrate", map[string]string{"host": "reef"}, 400)
+	post("migrate", map[string]string{"host": "/tmp/peer.sock"}, 400)
+	for _, node := range []string{"peer", "reef"} {
+		post("migrate", map[string]string{"host": node}, 200)
+		inv := s.scan(context.Background())
+		matches := 0
+		for _, vm := range inv.Instances {
+			if vm.ID == d.ID {
+				matches++
+				if !vm.AutoRecover || vm.Host != node || vm.State != "running" {
+					t.Fatal("wrong target or policy", vm)
+				}
+			}
+		}
+		if matches != 1 {
+			t.Fatal("domain ownership", matches)
+		}
+		post("console", map[string]string{"text": "cat /tmp/marker\r"}, 200)
+		waitText(t, s, token, vm, "\r\nshoal-live")
+	}
+	post("disable-recovery", nil, 200)
+	testPeerLinux(t, s, token, vm)
+	check(t, request(s, token, "POST", vm+"/stop", nil), 200)
+	check(t, request(s, token, "DELETE", vm, nil), 200)
+}
+
+func TestStandby(t *testing.T) {
+	d := t.TempDir()
+	open := func() *os.File {
+		f, err := os.OpenFile(d+"/.lock", os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.Close() })
+		return f
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	active, waiting := open(), open()
+	if acquire(ctx, active, false) != nil || acquire(ctx, waiting, false) == nil {
+		t.Fatal("ownership not exclusive")
+	}
+	done := make(chan error, 1)
+	go func() { done <- acquire(ctx, waiting, true) }()
+	select {
+	case <-done:
+		t.Fatal("premature takeover")
+	case <-time.After(60 * time.Millisecond):
+	}
+	active.Close()
+	if err := <-done; err != nil || ctx.Err() != nil {
+		t.Fatal("standby failed to take ownership")
+	}
+	if err := syscall.Flock(int(open().Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
+		t.Fatal("standby lost lock")
 	}
 }
