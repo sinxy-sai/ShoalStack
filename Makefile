@@ -24,3 +24,10 @@ integration: stack
 	./scripts/stack.sh test
 linux:
 	./scripts/linux.sh
+
+.PHONY: recovery quorum
+recovery: stack
+	SHOAL_RECOVERY_TEST=1 MINNOWVM="$(abspath $(MINNOW))/build/minnowvm" IMAGES="$(abspath $(MINNOW))/build" go test -race -count=1 -run '^TestColdRecovery$$' -v .
+quorum: web/dist/app.js
+	@command -v etcd >/dev/null
+	SHOAL_TEST_ETCD_BINARY=etcd go test -race -count=1 -run '^TestEtcdQuorum$$' -v .
