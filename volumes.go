@@ -7,6 +7,8 @@ import (
 )
 
 type volume struct {
+	Target   string `json:"movingTo,omitempty"`
+	ReadOnly bool   `json:"snapshot,omitempty"`
 	ID       string `json:"id"`
 	Name     string `json:"name"`
 	Project  string `json:"project"`
@@ -21,7 +23,7 @@ func (s *server) volumeRoute(r *http.Request, b []byte, v inventory, scope strin
 	var in any
 	path, op, code := "volumes", "create", 201
 	if id == "" {
-		if !decode(b, &vol) || vol.ID != "" || vol.Attached != "" || !slug.MatchString(vol.Name) || vol.Disk < 1 || vol.Disk > 2097152 {
+		if !decode(b, &vol) || vol.ReadOnly || vol.Target != "" || vol.ID != "" || vol.Attached != "" || !slug.MatchString(vol.Name) || vol.Disk < 1 || vol.Disk > 2097152 {
 			return nil, 400, errors.New("invalid volume")
 		}
 		if scope != "" && vol.Project != scope {
@@ -60,6 +62,10 @@ func (s *server) volumeRoute(r *http.Request, b []byte, v inventory, scope strin
 		op = "delete"
 		if r.Method == "POST" {
 			op = r.PathValue("action")
+			switch op {
+			case "move", "cancel-move", "clone", "snapshot", "grow":
+				return s.diskAction(r, b, v, vol, op)
+			}
 			var req struct {
 				Instance string `json:"instance"`
 			}

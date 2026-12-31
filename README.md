@@ -263,3 +263,9 @@ GET /api/v1/stacks 查看状态和成员。创建前持久化成员 ID，出错�
 可用 -placement /private/placement.json 配置项目 vCPU 总额和按文件名固定的 SHA-256，例如 {"vcpuLimits":{"default":16},"images":{}}。项目按所有已分配实例的核数累计。启动请求支持 zone、avoidInstance、requireKVM 和 imageSHA256，严格匹配节点能力并避开指定实例所在宿主。管理端 POST /api/v1/replicas/os.raw 提交 source、target 和 sha256，从已注册源端流式复制，已固定的镜像可省略摘要。目的节点必须支持在发布前校验内容，复制不会覆盖同名文件。使用有版本号的文件名，配对内核和 initrd 需分别分发。
 
 使用支持 -local-dhcp 的节点时自动下发固定租约及网关和 DNS。使用 -lan-policy 的节点需要先配置受管子网。仅已声明能力的节点收取新字段，未开启这些特性的旧节点可继续使用默认创建流程。
+
+### 卷交接与资源栈续跑
+
+卸载卷后，向 /api/v1/volumes/{id}/{action} 发送 POST。grow 传 diskMiB，clone 与 snapshot 传新 name，move 传目标节点 target。快照计入项目磁盘额度，克隆后可以写入。move 需要同一共享池，配置中的节点名必须与状态目录末级一致。未收到最终确认时先检查两端归属，源端仍持有冻结卷时可用 cancel-move 与空对象解锁。
+
+新建资源栈在成员缺失时报告 degraded。向 PUT /api/v1/stacks/{project}/{name} 提交相同模板可补建缺失成员或续跑失败的计划，也允许在末尾追加实例。已有成员按 ID 保留，不会因模板差异而替换数据。旧版缺少成员摘要的栈不支持该更新。缩容和回滚仍需显式核实数据并操作。

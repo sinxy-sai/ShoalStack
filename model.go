@@ -50,6 +50,7 @@ type instance struct {
 	Rx       uint64 `json:"rxBytes"`
 }
 type host struct {
+	PoolID      string   `json:"poolId,omitempty"`
 	Zone        string   `json:"zone,omitempty"`
 	KVM         bool     `json:"kvm,omitempty"`
 	CPU         int      `json:"vcpus,omitempty"`

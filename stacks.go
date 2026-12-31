@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,10 +13,11 @@ import (
 // Persist the plan (including instance IDs) before submitting host changes.
 // Never save keys or user-data in the registry or adopt an unrelated guest.
 type stack struct {
-	Project string   `json:"project"`
-	Name    string   `json:"name"`
-	State   string   `json:"state"`
-	Members []string `json:"members"`
+	Fingerprints []string `json:"specHashes,omitempty"`
+	Project      string   `json:"project"`
+	Name         string   `json:"name"`
+	State        string   `json:"state"`
+	Members      []string `json:"members"`
 }
 type template struct {
 	Project string `json:"project"`
@@ -52,7 +55,7 @@ func (s *server) stackRoute(r *http.Request, b []byte, scope string) (any, int, 
 	allowed := func(p string) bool { return scope == "" || p == scope }
 	old := s.db.Stacks
 	if r.Method == "GET" || r.Method == "HEAD" {
-		return slices.DeleteFunc(slices.Clone(old), func(x stack) bool { return !allowed(x.Project) }), 200, nil
+		return s.summary(s.scan(r.Context()), scope).Stacks, 200, nil
 	}
 	if r.Method == "DELETE" {
 		project, name := r.PathValue("tenant"), r.PathValue("stack")
@@ -84,24 +87,63 @@ func (s *server) stackRoute(r *http.Request, b []byte, scope string) (any, int, 
 	if e != nil {
 		return nil, 400, e
 	}
-	if slices.ContainsFunc(old, func(x stack) bool { return x.Project == t.Project && x.Name == t.Name }) {
+	i := slices.IndexFunc(old, func(x stack) bool { return x.Project == t.Project && x.Name == t.Name })
+	update := r.Method == "PUT"
+	if !update && i >= 0 {
 		return nil, 409, errors.New("stack already exists")
+	}
+	if update && (i < 0 || t.Name != r.PathValue("stack") || t.Project != r.PathValue("tenant")) {
+		return nil, 404, errors.New("unknown stack")
 	}
 	v := s.scan(r.Context())
 	if !v.complete() {
 		return nil, 409, errors.New("incomplete inventory")
 	}
 	st := stack{Project: t.Project, Name: t.Name, State: "creating"}
-	for range plan {
-		st.Members = append(st.Members, "vm-"+random(8))
+	skip := map[int]bool{}
+	if update && (len(old[i].Members) > len(plan) || len(old[i].Members) != len(old[i].Fingerprints)) {
+		return nil, 409, errors.New("cannot shrink or edit legacy stack")
 	}
-	i := len(old)
-	s.db.Stacks = append(slices.Clone(old), st)
+	for n, spec := range plan {
+		enc, _ := json.Marshal(spec)
+		sum := fmt.Sprintf("%x", sha256.Sum256(enc))
+		st.Fingerprints = append(st.Fingerprints, sum)
+		id := "vm-" + random(8)
+		if update && n < len(old[i].Members) {
+			previous := old[i].Members[n]
+			if old[i].Fingerprints[n] != sum {
+				return nil, 409, errors.New("update may only append members")
+			}
+			for _, d := range v.Instances {
+				if d.ID == previous {
+					if d.Project != t.Project || d.Name != spec.Name || skip[n] {
+						return nil, 409, errors.New("member identity conflict")
+					}
+					skip[n] = true
+					id = previous
+				}
+			}
+			if !skip[n] && slices.ContainsFunc(s.db.Leases, func(l lease) bool { return l.ID == previous }) {
+				return nil, 409, errors.New("pending address reservation")
+			}
+		}
+		st.Members = append(st.Members, id)
+	}
+	s.db.Stacks = slices.Clone(old)
+	if update {
+		s.db.Stacks[i] = st
+	} else {
+		i = len(old)
+		s.db.Stacks = append(s.db.Stacks, st)
+	}
 	if e = s.save(); e != nil {
 		s.db.Stacks = old
 		return nil, 500, e
 	}
 	for n, spec := range plan {
+		if skip[n] {
+			continue
+		}
 		d, err := s.launchID(r.Context(), v, spec, st.Members[n])
 		if err != nil {
 			s.db.Stacks[i].State = "partial"
@@ -117,7 +159,12 @@ func (s *server) stackRoute(r *http.Request, b []byte, scope string) (any, int, 
 	if e = s.save(); e != nil {
 		return nil, 500, e
 	}
-	return s.db.Stacks[i], 201, nil
+	result := s.db.Stacks[i]
+	result.Fingerprints = nil
+	if update {
+		return result, 200, nil
+	}
+	return result, 201, nil
 }
 func (s *server) removeStack(ctx context.Context, st stack) error {
 	v := s.scan(ctx)

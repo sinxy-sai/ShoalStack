@@ -66,6 +66,19 @@ func (s *server) summary(v inventory, scope string) overview {
 	o.Stacks = []stack{}
 	for _, x := range s.db.Stacks {
 		if scope == "" || x.Project == scope {
+			x.Fingerprints = nil
+			if x.State == "ready" {
+				if !v.complete() {
+					x.State = "unknown"
+				} else {
+					for _, id := range x.Members {
+						if !slices.ContainsFunc(v.Instances, func(d instance) bool { return d.Project == x.Project && d.ID == id }) {
+							x.State = "degraded"
+							break
+						}
+					}
+				}
+			}
 			o.Stacks = append(o.Stacks, x)
 		}
 	}
@@ -200,7 +213,7 @@ func (s *server) routes() http.Handler {
 	for _, pattern := range []string{"GET /api/v1/tasks", "GET /api/v1/tasks/{task}", "DELETE /api/v1/tasks/{task}"} {
 		m.HandleFunc(pattern, s.handle)
 	}
-	for _, pattern := range []string{"GET /api/v1/stacks", "POST /api/v1/stacks", "DELETE /api/v1/stacks/{tenant}/{stack}", "GET /api/v1/billing", "PUT /api/v1/rates"} {
+	for _, pattern := range []string{"PUT /api/v1/stacks/{tenant}/{stack}", "GET /api/v1/stacks", "POST /api/v1/stacks", "DELETE /api/v1/stacks/{tenant}/{stack}", "GET /api/v1/billing", "PUT /api/v1/rates"} {
 		m.HandleFunc(pattern, s.handle)
 	}
 	m.HandleFunc("GET /api/v1/services", s.handle)
