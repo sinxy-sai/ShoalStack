@@ -9,6 +9,7 @@ type Volume = {
   diskMiB: number;
   attachedTo?: string;
 };
+const x86 = (name: string) => /\.(x86|iso|raw|qcow2)$/.test(name);
 type Flavor = { cpus: number; name: string; memoryMiB: number; diskMiB: number };
 type Rule = { protocol: string; port: number; guestPort: number };
 type Group = { project: string; name: string; rules: Rule[] };
@@ -241,7 +242,8 @@ function draw() {
             : page === "project" && data.admin
               ? button("add", "创建项目", "", "primary", "plus")
               : page === "image" && data.admin
-                ? button("upload", "导入镜像", "", "primary", "plus")
+                ? button("newFlavor", "新增规格", "", "link") +
+                  button("upload", "导入镜像", "", "primary", "plus")
                 : "";
   const p = data.projects.find((p) => p.name === project)!;
   const sum = (f: (d: VM) => number) => items.reduce((s, d) => s + f(d), 0);
@@ -353,12 +355,16 @@ function renderTable() {
         ["镜像名称", "架构", "引导方式", "可用节点", "操作"],
         images.map((name) => [
           esc(name),
-          name.endsWith(".x86") ? "x86_64" : "RV32IMA",
+          x86(name) ? "x86_64" : "RV32IMA",
           name.endsWith(".x86")
             ? "Linux · initrd"
-            : name.endsWith(".linux")
-              ? "Linux NOMMU · shell"
-              : "裸机 / 原始镜像",
+            : x86(name)
+              ? name.endsWith(".iso")
+                ? "安装光盘"
+                : "系统盘"
+              : name.endsWith(".linux")
+                ? "Linux NOMMU · shell"
+                : "裸机 / 原始镜像",
           esc(
             data.hosts
               .filter((h) => h.images?.includes(name))
@@ -517,7 +523,7 @@ function createInstance(image: string, neighbor?: VM) {
   if (image) source.value = image;
   function choices() {
     $("flavor").innerHTML = data.flavors
-      .filter((f) => (f.name === "t1.x86") === source.value.endsWith(".x86"))
+      .filter((f) => f.name.endsWith(".x86") === x86(source.value))
       .map(
         (f) =>
           `<option value="${esc(f.name)}" ${f.memoryMiB === 64 ? "selected" : ""}>${esc(f.name)} · ${f.cpus} vCPU / ${f.memoryMiB} MiB 内存 / ${f.diskMiB} MiB 磁盘</option>`,
@@ -720,7 +726,7 @@ document.addEventListener("click", (e) => {
       break;
     }
     case "bind": {
-      const targets = items.filter((d) => d.image.endsWith(".x86") && !d.ingress);
+      const targets = items.filter((d) => x86(d.image) && !d.ingress);
       if (!targets.length || !groups().length) {
         toast("请先创建 x86 实例和安全组");
         break;
@@ -793,14 +799,27 @@ document.addEventListener("click", (e) => {
       });
       break;
     }
+    case "newFlavor":
+      show(
+        "新增 x86 规格",
+        form(
+          "flavorForm",
+          field("规格名称（自动添加 .x86）", "name") +
+            field("vCPU", "cpus", "2") +
+            field("内存 MiB", "memoryMiB", "2048") +
+            field("磁盘 MiB", "diskMiB", "20480"),
+          "保存",
+        ),
+      );
+      break;
     case "upload":
       show(
         "导入镜像",
         form(
           "imageForm",
           `<label>计算节点<select required name="node">${options(data.hosts.filter((h) => h.online).map((h) => h.name))}</select></label>
-        <label>镜像文件<input required id="upload" type="file" accept=".bin,.linux,.x86,.initrd"></label>
-        <small>上传可信的 .bin、.linux 或同名 .x86 与 .initrd 文件。x86 需分两次上传并在节点启用 QEMU，单文件上限 64 MiB。镜像对该节点上的所有项目可见，不覆盖已有文件。</small>`,
+        <label>镜像文件<input required id="upload" type="file" accept=".bin,.linux,.x86,.initrd,.qcow2,.iso,.raw"></label>
+        <small>可信系统盘（QCOW2、RAW）和 ISO 上限 64 GiB。内核和 initrd 分别限 64 MiB。镜像对该节点上的所有项目可见，不覆盖已有文件。</small>`,
           "导入",
         ),
       );
@@ -861,13 +880,23 @@ document.addEventListener("submit", (e) => {
         await refresh();
         form.reset();
         return;
+      case "flavorForm":
+        await api("flavors", "POST", {
+          name: b.name + ".x86",
+          cpus: Number(b.cpus),
+          memoryMiB: Number(b.memoryMiB),
+          diskMiB: Number(b.diskMiB),
+        });
+        modal.close();
+        toast("规格已保存");
+        break;
       case "imageForm": {
         const file = $<HTMLInputElement>("upload").files?.[0];
         if (
           !file ||
           file.size < 4 ||
-          file.size > 64 * 1024 * 1024 ||
-          !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,80}\.(bin|linux|x86|initrd)$/.test(file.name)
+          file.size > 64 * 1024 * 1024 * (/\.(raw|qcow2|iso)$/.test(file.name) ? 1024 : 1) ||
+          !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,80}\.(bin|linux|x86|initrd|qcow2|raw|iso)$/.test(file.name)
         )
           throw Error("请检查文件大小和名称。文件名可使用英文字母、数字、点、下划线和连字符。");
         const info = await api<{ sha256: string }>(`images/${b.node}/${file.name}`, "PUT", file);

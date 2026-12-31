@@ -52,7 +52,7 @@ func (s *server) project(name string) *project {
 	return nil
 }
 func (s *server) summary(v inventory, scope string) overview {
-	o := overview{Admin: scope == "", inventory: v, Flavors: flavors, Events: []event{}}
+	o := overview{Admin: scope == "", inventory: v, Flavors: s.catalog(), Events: []event{}}
 	o.Groups = []securityGroup{}
 	o.Addresses = []address{}
 	for _, g := range s.db.Groups {
@@ -96,14 +96,14 @@ func (s *server) launch(ctx context.Context, v inventory, c create) (instance, e
 		return out, errors.New("invalid project, instance or network")
 	}
 	m := machine{ID: "vm-" + random(8), Project: c.Project, Name: c.Name, Image: c.Image, Network: c.Network}
-	for _, f := range flavors {
+	for _, f := range s.catalog() {
 		if f.Name == c.Flavor {
 			m.CPUs = f.CPUs
 			m.Memory = f.Memory
 			m.Disk = f.Disk
 		}
 	}
-	if (c.Flavor == "t1.x86") != strings.HasSuffix(m.Image, ".x86") {
+	if strings.HasSuffix(c.Flavor, ".x86") != x86(m.Image) {
 		return out, errors.New("image and flavor architectures differ")
 	}
 	if m.Memory == 0 {
@@ -140,7 +140,7 @@ func (s *server) launch(ctx context.Context, v inventory, c create) (instance, e
 func (s *server) routes() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("PUT /api/v1/images/{host}/{name}", s.importImage)
-	for _, path := range []string{"POST /api/v1/security-groups", "DELETE /api/v1/security-groups/{tenant}/{group}", "POST /api/v1/floating-ips", "DELETE /api/v1/floating-ips/{ip}", "POST /api/v1/volumes", "POST /api/v1/volumes/{id}/{action}", "DELETE /api/v1/volumes/{id}", "GET /api/v1/overview", "POST /api/v1/projects", "POST /api/v1/projects/{project}/rotate",
+	for _, path := range []string{"GET /api/v1/flavors", "POST /api/v1/flavors", "DELETE /api/v1/flavors/{flavor}", "POST /api/v1/security-groups", "DELETE /api/v1/security-groups/{tenant}/{group}", "POST /api/v1/floating-ips", "DELETE /api/v1/floating-ips/{ip}", "POST /api/v1/volumes", "POST /api/v1/volumes/{id}/{action}", "DELETE /api/v1/volumes/{id}", "GET /api/v1/overview", "POST /api/v1/projects", "POST /api/v1/projects/{project}/rotate",
 		"DELETE /api/v1/projects/{project}", "POST /api/v1/instances", "GET /api/v1/instances/{id}/console",
 		"POST /api/v1/instances/{id}/{action}", "DELETE /api/v1/instances/{id}"} {
 		m.HandleFunc(path, s.handle)
@@ -183,6 +183,9 @@ func (s *server) dispatch(r *http.Request, b []byte) (any, int, error) {
 	scope, ok := s.authenticate(r.Header.Get("Authorization"))
 	if !ok {
 		return nil, 401, errors.New("invalid access token")
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/v1/flavors") {
+		return s.flavorRoute(r, b, scope)
 	}
 	denied := errors.New("insufficient permissions")
 	bad := errors.New("invalid request")
@@ -265,7 +268,7 @@ func (s *server) dispatch(r *http.Request, b []byte) (any, int, error) {
 			}
 			in = req
 		}
-	case "enable-recovery", "disable-recovery", "start", "stop", "restart", "resume", "pause", "restore", "discard-snapshot":
+	case "eject", "enable-recovery", "disable-recovery", "start", "stop", "restart", "resume", "pause", "restore", "discard-snapshot":
 	case "associate", "disassociate":
 		return s.associate(ctx, d, v, action, b)
 	case "migrate":
@@ -275,7 +278,7 @@ func (s *server) dispatch(r *http.Request, b []byte) (any, int, error) {
 		if !decode(b, &req) || req.Host == d.Host || s.sockets[req.Host] == "" {
 			return nil, 400, errors.New("invalid migration target")
 		}
-		if !v.complete() || d.State != "running" || !strings.HasSuffix(d.Image, ".x86") || v.place(d.machine, req.Host) == "" || slices.ContainsFunc(v.Volumes, func(vol volume) bool { return vol.Attached == d.ID }) {
+		if !v.complete() || d.State != "running" || !x86(d.Image) || v.place(d.machine, req.Host) == "" || slices.ContainsFunc(v.Volumes, func(vol volume) bool { return vol.Attached == d.ID }) {
 			return nil, 409, errors.New("require running x86 without a volume and a compatible destination")
 		}
 		in = map[string]string{"target": s.sockets[req.Host]}

@@ -96,6 +96,11 @@ func (a agent) call(ctx context.Context, method, path string, input, output any)
 	if err != nil {
 		return err
 	}
+	if path == "domains" && method == "POST" {
+		client := *a.http
+		client.Timeout = 20 * time.Minute
+		a.http = &client
+	}
 	req.Header.Set("Content-Type", "application/json")
 	res, err := a.http.Do(req)
 	if err != nil {
