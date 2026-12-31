@@ -201,3 +201,9 @@ DHCP 服务使用 `-dhcp-fabric /absolute/private/fabric` 接入本地 ReefVirt 
 可选 `-etcd https://etcd-gateway:2379 -cluster prod` 使用 etcd v3 JSON gateway。设置 SHOAL_ETCD_CA、SHOAL_ETCD_CERT、SHOAL_ETCD_KEY 文件路径，授权专用前缀 /shoal/prod/。仅本机回环允许 HTTP。每台控制器需预置相同的私有 admin.token，使用一致的节点与地址池配置、不同的本地状态目录，对外使用健康检查负载均衡器。空命名空间会新建默认项目，不会自动导入本地 state.json。
 
 备机增加 -standby。选主用 15 秒租约，每 4 秒刷新；写注册表时由事务核对所有权。丢失租约停止服务，备机重新加载状态。状态为单个 JSON 值，受 etcd 请求大小限制。需管理员维护 etcd 法定多数与备份。节点已执行的在途操作不能由数据库事务撤销，切换时应核对实例清单。
+
+## 监控、告警与审计
+
+管理员 GET /api/v1/monitoring 获取最近 2048 条节点采样、当前告警和最近 500 条审计记录。每 15 秒采集运行数、分配的内存/磁盘及实例累计 CPU、网络计数。节点离线、实例错误、资源分配达到 90% 会触发告警，解除时记录恢复事件。API 变更、失败及串口访问记录操作者、范围、路径和响应码，不记录请求正文、查询参数或凭据头。
+
+本地 metrics.ndjson、alerts.ndjson、audit.ndjson 各保留当前 16 MiB 和上一个轮转文件。进程重启后内存窗口重新积累。跨机检索和通知可由日志采集器读取各控制器日志。
