@@ -192,7 +192,7 @@ async function refresh() {
     images = Array.from(new Set(data.hosts.flatMap((h) => h.images ?? []))).sort();
     $("sync").textContent = "更新于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
     $("alert").hidden = data.hosts.every((h) => h.online);
-    $("alert").textContent = "部分计算节点离线，暂时无法创建实例。当前只显示在线节点的数据。";
+    $("alert").textContent = "部分节点离线，仅展示在线资源。已知的离线资源仍计入配额，清单不全时暂停创建。";
     draw();
   } catch (e) {
     if (!token || !$("login").hidden) $("loginError").textContent = (e as Error).message;

@@ -169,3 +169,13 @@ SHOAL_TWO_NODES=1 SHOAL_FLOATING_IPS=127.0.0.2,127.0.0.3 \
 创建 x86 实例时可填 sshKey（单行 OpenSSH 公钥）、userData（例如以 #cloud-config 开头的 YAML）、networkConfig（可选的 cloud-init 网络配置）和 uefi（布尔值）。需节点安装 genisoimage 和支持 NoCloud 的云镜像。种子光盘会向客机提供实例 ID、主机名、公钥和初始化数据。默认在第二张网卡使用 DHCP，可配合浮动 IP 映射 SSH 端口。严禁上传私钥。项目令牌可访问 GET /api/v1/instances/{id}/metadata，返回非敏感字段。客机从本地光盘读取元数据，无需开放跨租户 HTTP 接口。
 
 新版 ReefVirt 还支持 POST 实例操作 shutdown（请求关机）、guest-ping、guest-os、guest-network。查询客机需节点和客机启用代理。
+
+## 跨主机调度
+
+控制器添加 `-nodes /etc/shoal/nodes.json`，按 ReefVirt 管理 CA 签发带 controller DNS SAN 和客户端用途的证书。
+
+```json
+{"ca":"/etc/shoal/ca.pem","cert":"/etc/shoal/client.pem","key":"/etc/shoal/key.pem","nodes":{"node1":"10.0.0.1:9443","node2":"10.0.0.2:9443"}}
+```
+
+每 15 秒及请求时核对节点身份与清单，按可用容量放置。离线节点不参与调度，最近一次清单保留配额，首次启动时清单不齐会拒绝创建。单一控制器负责资源写入，勿在节点离线时手动改动资源。不会自动复制或疏散失联客机。
