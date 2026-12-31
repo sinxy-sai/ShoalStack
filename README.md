@@ -321,3 +321,19 @@ TEST_QEMU=/usr/bin/qemu-system-x86_64 X86_IMAGES=/srv/fixtures scripts/release-c
 测试目录须提供 debian.x86 内核和 debian.initrd。测试客机需在串口启动 Linux shell、加载 VirtIO 块与网络驱动，打印 GUEST-READY x86_64 CPUs=N（N 为实际核数），将用户网络地址设为 10.0.2.15/24，并支持 ip、nc 和常规 BusyBox 命令。脚本生成一次性测试证书，运行竞态检查、迁移、卷热挂载、备份、网关更换、冷恢复、主节点故障和跨仓联调。关键用例跳过会使脚本失败。输出的基准仅测量 50 台逻辑节点下过滤和编码租户清单的 CPU 与内存开销，不含网络与宿主等待。
 
 正式发布前，先备份注册表、镜像签名清单、密钥及停写的节点数据，在隔离环境执行恢复并以真实工作负载校验。先升级计算代理与 MinnowVM，在同版本节点之间迁移，再更新控制器。替换网关可以保留客机，替换运行时仍须迁出或关机。回滚时使用匹配版本的状态和二进制文件，确认上个控制器和原节点已停止写入，并核对卷归属、租约和网络策略后再接流量。跨物理机、KVM、设备直通、特权网络、真实共享存储、服务中断上限与长期容量需要在部署环境另行验证。
+
+### 加密冷备
+
+scripts/cold-backup.sh 使用已有的专用 restic 仓库。先暂停写入，完成应用一致性检查，停止所有控制器和运行时，并阻止编排器自动重启。各节点状态目录需在备份机可访问且末级名称唯一。TMPDIR 应设在受保护的加密临时盘上，需能容纳完整的明文副本。独立保管仓库密码，限制备份仓库写入权限，定期演练恢复。
+
+```sh
+export RESTIC_REPOSITORY=/mnt/backup/private-cloud
+export RESTIC_PASSWORD_FILE=/run/secrets/restic
+export SHOAL_CLUSTER=west
+scripts/cold-backup.sh save /srv/control /srv/compute/node1 /srv/compute/node2
+scripts/cold-backup.sh check
+scripts/cold-backup.sh retention-plan
+scripts/cold-backup.sh restore "$SNAPSHOT_ID" /srv/isolated-restore
+```
+
+可将 RESTIC_REPOSITORY 指向受信远端。使用 etcd 时设置 SHOAL_ETCD 指向原集群网关，SHOAL_CLUSTER 应等于命名空间。save 的 JSON 输出给出 snapshot_id。保存注册表、admin.token 和节点归档，不含外置镜像、固件、独立证书、外部网络及运维配置。retention-plan 预览每日 7 份、每周 5 份、每月 12 份的策略，不执行删除。恢复只发布到新目录，先恢复为本地注册表，不连接线上 etcd，不自动启动任何实例。运行 make encrypted-recovery 可在一次性本地仓库演练。请在上线前检查远端恢复时间和应用交易记录。
