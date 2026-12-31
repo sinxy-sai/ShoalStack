@@ -353,7 +353,16 @@ function segment(d: VM) {
 function groups() {
   return data.securityGroups.filter((g) => g.project === project);
 }
-type Job = { id: string; path: string; state: string; updated: number; status?: number; resource?: string };
+type Job = {
+  stage?: string;
+  node?: string;
+  id: string;
+  path: string;
+  state: string;
+  updated: number;
+  status?: number;
+  resource?: string;
+};
 const operational = ["subnets", "users", "monitoring", "tasks", "services", "audit"];
 const adminViews = ["host", "users", "monitoring", "audit"];
 let viewRequest = 0;
@@ -372,12 +381,14 @@ async function renderOps(view: string, rev: number) {
             .map((t) => [
               esc(t.id),
               esc(t.path.replace("/api/v1/", "")),
-              status(t.state),
+              status(t.state) + (t.node ? "<code>" + esc(t.node) + " · " + esc(t.stage) + "</code>" : ""),
               dates(t.updated),
               esc(t.resource || t.status || "—"),
               ["queued", "running"].includes(t.state)
                 ? button("cancelJob", "取消", t.id, "link danger")
-                : "—",
+                : data.admin && t.state === "inspect" && t.node
+                  ? button("resolveTask", "核对", t.id, "link")
+                  : "—",
             ]),
         );
     } else if (view === "subnets") {
@@ -985,6 +996,13 @@ document.addEventListener("click", (e) => {
           "创建",
         ),
       );
+      break;
+    case "resolveTask":
+      if (confirm("核对实例归属？若实例不存在，将请求原节点阻止延迟创建，确认后释放地址。"))
+        void safely(async () => {
+          await api("tasks/" + id + "/reconcile", "POST");
+          await refresh();
+        });
       break;
     case "cancelJob":
     case "dropSubnet":

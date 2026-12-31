@@ -127,6 +127,13 @@ func (s *server) launch(ctx context.Context, v inventory, c create) (instance, e
 	return s.launchConfigured(ctx, v, launchRequest{create: c})
 }
 func (s *server) launchConfigured(ctx context.Context, v inventory, c launchRequest) (instance, error) {
+	if id, ok := ctx.Value(launchTask{}).(string); ok {
+		t := s.findTask(id)
+		if t == nil || t.Resource == "" {
+			return instance{}, errors.New("missing launch record")
+		}
+		return s.launchID(ctx, v, c, t.Resource)
+	}
 	return s.launchID(ctx, v, c, "vm-"+random(8))
 }
 func (s *server) launchID(ctx context.Context, v inventory, c launchRequest, id string) (instance, error) {
@@ -178,20 +185,28 @@ func (s *server) launchID(ctx context.Context, v inventory, c launchRequest, id 
 			}
 		}
 	}
+	if err := s.markLaunch(ctx, m, dest, "defining"); err != nil {
+		s.release(m.ID)
+		return out, err
+	}
 	a := s.agents[dest]
 	// Invalidate before reservation. A lost acknowledgement must fail closed.
 	s.cache.mu.Lock()
 	delete(s.cache.recent, dest)
 	s.cache.mu.Unlock()
-	defer s.scan(ctx)
+	defer s.scanFor(ctx)
 	if err := s.remoteCall(ctx, a, "POST", "domains", m, &out); err != nil {
 		var refused rejected
 		if errors.As(err, &refused) {
+			_ = s.markLaunch(ctx, m, dest, "rejected")
 			s.release(m.ID)
 		}
 		return out, err
 	}
 	s.confirm(m.ID)
+	if err := s.markLaunch(ctx, m, dest, "starting"); err != nil {
+		return out, err
+	}
 	if err := s.remoteCall(ctx, a, "POST", "domains/"+m.ID+"/start", nil, &out); err != nil {
 		var refusal rejected
 		if !errors.As(err, &refusal) {
@@ -204,6 +219,7 @@ func (s *server) launchID(ctx context.Context, v inventory, c launchRequest, id 
 			return out, fmt.Errorf("verify %s after start error: %w", m.ID, err)
 		}
 		s.release(m.ID)
+		_ = s.markLaunch(ctx, m, dest, "removed")
 		return out, err
 	}
 	out.Host = dest
@@ -213,6 +229,7 @@ func (s *server) launchID(ctx context.Context, v inventory, c launchRequest, id 
 func (s *server) routes() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("POST /api/v1/hosts/{node}/{mode}", s.handle)
+	m.HandleFunc("POST /api/v1/tasks/{task}/reconcile", s.handle)
 	m.HandleFunc("GET /api/v1/metrics", s.metrics)
 	for _, pattern := range []string{"GET /api/v1/tasks", "GET /api/v1/tasks/{task}", "DELETE /api/v1/tasks/{task}"} {
 		m.HandleFunc(pattern, s.handle)
@@ -241,7 +258,7 @@ func (s *server) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Never hold locks while receiving a request or writing to a slow client.
-	if strings.HasPrefix(r.URL.Path, "/api/v1/tasks") || r.Method == "POST" && r.Header.Get("Prefer") == "respond-async" {
+	if strings.HasPrefix(r.URL.Path, "/api/v1/tasks") && r.Method != "POST" || r.Method == "POST" && r.Header.Get("Prefer") == "respond-async" {
 		s.taskHTTP(w, r, body)
 		return
 	}
@@ -282,6 +299,9 @@ func (s *server) dispatch(r *http.Request, b []byte) (any, int, error) {
 	scope := who.Project
 	if !ok {
 		return nil, 401, errors.New("invalid access token")
+	}
+	if r.Pattern == "POST /api/v1/tasks/{task}/reconcile" {
+		return s.resolveCreate(r, who)
 	}
 	if r.Pattern == "POST /api/v1/hosts/{node}/{mode}" {
 		return s.maintenance(r, who)
@@ -336,7 +356,7 @@ func (s *server) dispatch(r *http.Request, b []byte) (any, int, error) {
 		}
 		return s.manage(ctx, name, r.Method == "DELETE")
 	}
-	v := s.scan(ctx)
+	v := s.scanFor(ctx)
 	if strings.HasPrefix(r.URL.Path, "/api/v1/security-groups") || strings.HasPrefix(r.URL.Path, "/api/v1/floating-ips") {
 		return s.networkRoute(r, b, v, scope)
 	}
@@ -454,7 +474,7 @@ func (s *server) dispatch(r *http.Request, b []byte) (any, int, error) {
 	var res json.RawMessage
 	if action == "migrate" || action == "snapshot" {
 		s.invalidate()
-		defer s.scan(ctx)
+		defer s.scanFor(ctx)
 	}
 	if err := s.remoteCall(ctx, s.agents[d.Host], r.Method, path, in, &res); err != nil {
 		return nil, 409, err
