@@ -5,6 +5,7 @@ export MINNOW REEF
 
 all: web/dist/app.js
 	go build -o bin/shoalstack .
+	go build -o bin/shoal-router ./cmd/shoal-router
 
 web/dist/app.js: web/src/*.ts web/tsconfig.json package-lock.json package.json
 	npm ci --ignore-scripts --no-audit --no-fund

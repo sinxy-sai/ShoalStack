@@ -185,3 +185,9 @@ SHOAL_TWO_NODES=1 SHOAL_FLOATING_IPS=127.0.0.2,127.0.0.3 \
 POST /api/v1/subnets 提交 `{"project":"default","vpc":"prod","name":"app","cidr":"192.168.8.0/24"}`，同 VPC 拒绝重叠地址。子网名在项目内唯一，创建 x86 实例时将 network 设为 app。GET /api/v1/subnets 查询子网与固定租约，删除空子网用 DELETE /api/v1/subnets/default/app。可指定 gateway 为首个主机地址及 dns IPv4 地址，需自行启用相应网关与 DNS 服务。
 
 DHCP 服务使用 `-dhcp-fabric /absolute/private/fabric` 接入本地 ReefVirt -fabric，按项目、网络及网卡地址返回固定租约。普通 TLS mesh 不会将远程广播转发到本地 fabric。客机需开启 DHCP。若创建响应丢失，会保留地址以防冲突，核实节点状态后再回收。
+
+## Linux 子网路由与 NAT
+
+每个需要路由的子网使用独立网络命名空间、专用上联、已创建且关闭的 TAP，启用该命名空间的 IPv4 转发。为子网指定首个主机地址作 gateway。按 docs/router.json 配置同名项目、网络和 CIDR。执行 `bin/shoal-router -config docs/router.json` 查看 nftables 规则。仅在准备好的网关命名空间内用 CAP_NET_ADMIN 添加 `-apply -fabric /path/to/fabric`，依赖 ip、nft 和 /dev/net/tun。每次启动将原子替换专用 shoal_TAP 表。停机清理命名空间及旧套接字后再重启。
+
+规则按进出方向、源和目标网段、TCP/UDP 目的端口或 ICMP 放行，未匹配的新路由流量默认拒绝。路由策略不检查同子网二层流量。浮动 IP 继续走独立的 QEMU 端口映射路径。务必限制管理面访问，勿对不可信租户开放此实验性网络。

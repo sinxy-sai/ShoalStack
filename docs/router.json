@@ -1,0 +1,8 @@
+{
+  "project":"default","network":"app","cidr":"192.168.8.0/24",
+  "tap":"tap1","uplink":"eth0","nat":true,
+  "rules":[
+    {"direction":"egress","protocol":"tcp","source":"192.168.8.0/24","destination":"0.0.0.0/0","port":443},
+    {"direction":"egress","protocol":"udp","source":"192.168.8.0/24","destination":"9.9.9.9/32","port":53}
+  ]
+}
