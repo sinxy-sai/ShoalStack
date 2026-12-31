@@ -13,6 +13,9 @@ import (
 )
 
 type task struct {
+	Stage    string `json:"stage,omitempty"`
+	Node     string `json:"node,omitempty"`
+	Project  string `json:"project,omitempty"`
 	ID       string `json:"id"`
 	Path     string `json:"path"`
 	State    string `json:"state"`
@@ -135,6 +138,10 @@ func (s *server) taskRoute(r *http.Request, b []byte) (any, int, error) {
 		return nil, 429, errors.New("task history full")
 	}
 	t := task{ID: "job-" + random(10), Path: r.URL.Path, State: "queued", Created: now, Updated: now}
+	if r.Pattern == "POST /api/v1/instances" {
+		t.Resource = "vm-" + random(8)
+		t.Stage = "scheduled"
+	}
 	old := s.db.Tasks
 	s.db.Tasks = append(records, taskRecord{t, own, key, digest})
 	if err := s.save(); err != nil {
@@ -182,6 +189,9 @@ func (s *server) runTask(r *http.Request, b []byte, id string) {
 		return
 	}
 	r = r.WithContext(context.WithValue(r.Context(), writerHeld{}, true))
+	if r.Pattern == "POST /api/v1/instances" {
+		r = r.WithContext(context.WithValue(r.Context(), launchTask{}, t.ID))
+	}
 	who, _ := s.requestUser(r)
 	res, status, err := s.dispatch(r, b)
 	t = s.findTask(id)
@@ -194,13 +204,20 @@ func (s *server) runTask(r *http.Request, b []byte, id string) {
 			t.State = "inspect"
 		}
 	}
+	if t.Path == "/api/v1/instances" {
+		if t.State == "done" {
+			t.Stage = "started"
+		} else if t.Stage == "defining" || t.Stage == "starting" {
+			t.State = "inspect"
+		}
+	}
 	if report, ok := res.(drainReport); ok {
 		t.Resource = fmt.Sprintf("moved %d, remaining %d", len(report.Moves), len(report.Remaining))
 		if len(report.Remaining) > 0 {
 			t.State = "inspect"
 		}
 	}
-	if d, ok := res.(instance); ok {
+	if d, ok := res.(instance); ok && t.Resource == "" {
 		t.Resource = d.ID
 	}
 	if report, ok := res.(json.RawMessage); ok {

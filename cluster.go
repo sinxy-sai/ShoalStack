@@ -110,9 +110,15 @@ func (s *server) heartbeat(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			s.writer.Lock()
-			s.mu.Lock()
+			if !s.writer.TryLock() {
+				v := s.scan(ctx)
+				if s.store == nil || s.store.transaction(nil) == nil {
+					s.sample(v, time.Now().Unix())
+				}
+				continue
+			}
 			v := s.scan(ctx)
+			s.mu.Lock()
 			if s.store == nil || s.store.transaction(nil) == nil {
 				s.reclaim(ctx, v)
 				s.measure(v, time.Now().Unix())

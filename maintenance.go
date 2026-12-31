@@ -75,7 +75,7 @@ func (s *server) maintenance(r *http.Request, who user) (any, int, error) {
 	// Rescan each time, never reuse a previous capacity decision after ownership changes.
 	moved := map[string]bool{}
 	for {
-		v := s.scan(ctx)
+		v := s.scanFor(ctx)
 		i := slices.IndexFunc(v.Hosts, func(h host) bool { return h.Name == id })
 		if i < 0 || !v.complete() || !v.Hosts[i].Maintenance {
 			return nil, 409, errors.New("drain node first and verify inventory")
@@ -124,7 +124,7 @@ func (s *server) maintenance(r *http.Request, who user) (any, int, error) {
 		if err != nil {
 			return nil, 503, errors.New("verify ownership of " + next.ID + " before retry: " + err.Error())
 		}
-		after := s.scan(ctx)
+		after := s.scanFor(ctx)
 		if !after.complete() || !slices.ContainsFunc(after.Instances, func(x instance) bool { return x.ID == next.ID && x.Host == next.To && x.State == "running" }) {
 			return nil, 503, errors.New("unconfirmed transfer of " + next.ID)
 		}

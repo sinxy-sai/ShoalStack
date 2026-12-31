@@ -337,3 +337,7 @@ scripts/cold-backup.sh restore "$SNAPSHOT_ID" /srv/isolated-restore
 ```
 
 可将 RESTIC_REPOSITORY 指向受信远端。使用 etcd 时设置 SHOAL_ETCD 指向原集群网关，SHOAL_CLUSTER 应等于命名空间。save 的 JSON 输出给出 snapshot_id。保存注册表、admin.token 和节点归档，不含外置镜像、固件、独立证书、外部网络及运维配置。retention-plan 预览每日 7 份、每周 5 份、每月 12 份的策略，不执行删除。恢复只发布到新目录，先恢复为本地注册表，不连接线上 etcd，不自动启动任何实例。运行 make encrypted-recovery 可在一次性本地仓库演练。请在上线前检查远端恢复时间和应用交易记录。
+
+### 核对创建回执
+
+异步建机提交时分配稳定的实例 ID 并返回 resource。在首次节点调用前写入目标 node、项目和阶段 stage。控制器重启或回执丢失后，管理员可在任务页点击“核对”，或 POST /api/v1/tasks/{task}/reconcile。仅处理具有原始节点记录的 inspect 建机任务。全量清单中唯一匹配且运行的实例可确认完成。失联、重复 ID、位置不符或未启动时先调查。实例缺失时，只有原节点持久化拒绝延迟创建的记录并确认后才会释放地址。该操作不会重新创建客机。控制器串行执行资源变更，慢写入期间仍采集监控数据。
