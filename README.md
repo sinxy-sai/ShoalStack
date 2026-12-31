@@ -307,3 +307,17 @@ GET /api/v1/billing 返回费率变动历史 tariffs 和各月未计量秒数 un
 在 -placement JSON 中使用 visibility 将文件名映射到获准使用它的项目数组，未列出的镜像仍公开给所有项目，空数组禁止用于新建。例如 {"visibility":{"private.raw":["ops"]}}。可再指定 catalogSHA256 为 ReefVirt 签名清单原始字节的摘要，只有报告匹配清单的节点可接收新实例和迁入。请先部署 ReefVirt 的 -catalog 和 -catalog-key，使用独立文件名保留旧版本。
 
 GET /api/v1/images 按权限返回模板摘要、报告可用的节点及引用该模板的实例。若 complete 为 false，请勿据此清理模板。节点报告文件存在，真正的内容校验在导入、建机及再次读取介质时执行。清单和授权文件由运维维护，更新时需滚动重载。
+
+### 发布演练
+
+在隔离测试机并排检出三个仓库，兼容版本以 .github/workflows/check.yml 中的提交为准。make recovery 会启动临时 ReefVirt 和 Harbor，向数据卷写入计数，冷备节点与控制器，恢复到新的空目录，再从客户机读回计数。GitHub CI 运行此演练。make quorum 需要 etcd 可执行程序，在本机创建三个成员并停止当选主节点，验证剩余成员可续租及读写。
+
+在附有 Linux 测试镜像的 Linux amd64 主机上运行以下命令，另需 Git、Go、Node、C++20、OpenSSL 和 etcd。
+
+```sh
+TEST_QEMU=/usr/bin/qemu-system-x86_64 X86_IMAGES=/srv/fixtures scripts/release-check.sh
+```
+
+测试目录须提供 debian.x86 内核和 debian.initrd。测试客机需在串口启动 Linux shell、加载 VirtIO 块与网络驱动，打印 GUEST-READY x86_64 CPUs=N（N 为实际核数），将用户网络地址设为 10.0.2.15/24，并支持 ip、nc 和常规 BusyBox 命令。脚本生成一次性测试证书，运行竞态检查、迁移、卷热挂载、备份、网关更换、冷恢复、主节点故障和跨仓联调。关键用例跳过会使脚本失败。输出的基准仅测量 50 台逻辑节点下过滤和编码租户清单的 CPU 与内存开销，不含网络与宿主等待。
+
+正式发布前，先备份注册表、镜像签名清单、密钥及停写的节点数据，在隔离环境执行恢复并以真实工作负载校验。先升级计算代理与 MinnowVM，在同版本节点之间迁移，再更新控制器。替换网关可以保留客机，替换运行时仍须迁出或关机。回滚时使用匹配版本的状态和二进制文件，确认上个控制器和原节点已停止写入，并核对卷归属、租约和网络策略后再接流量。跨物理机、KVM、设备直通、特权网络、真实共享存储、服务中断上限与长期容量需要在部署环境另行验证。

@@ -31,3 +31,5 @@ jobs:
           cache: false
       - run: make -C ShoalStack test
       - run: make -C ShoalStack integration
+      - name: Verify cold recovery from independent state and disk copies
+        run: make -C ShoalStack recovery
