@@ -83,7 +83,7 @@ func run() error {
 	remote := flag.String("nodes", "", "JSON registry of remote management endpoints")
 	fabric := flag.String("dhcp-fabric", "", "private ReefVirt LAN directory")
 	fence := flag.Bool("fence", false, "send etcd ownership revision to enrolled hosts")
-	endpoint := flag.String("etcd", "", "etcd v3 gateway URL")
+	endpoint := flag.String("etcd", "", "comma-separated v3 gateways for one etcd cluster")
 	namespace := flag.String("cluster", "default", "isolated registry name")
 	services := flag.String("services", "", "operator load balancer policy JSON")
 	webhook := flag.String("alert-webhook", "", "HTTPS endpoint for alert transitions")
@@ -91,7 +91,10 @@ func run() error {
 	external := flag.String("federation", "", "OAuth introspection and project grants JSON")
 	cert := flag.String("tls-cert", "", "HTTPS certificate chain")
 	key := flag.String("tls-key", "", "HTTPS private key")
+	exportPath := flag.String("registry-export", "", "export registry to new file and exit")
+	importPath := flag.String("registry-import", "", "import export into empty registry and exit")
 	flag.Parse()
+	copying := *exportPath != "" || *importPath != ""
 	if *placementFile != "" {
 		if e := s.readPolicy(*placementFile); e != nil {
 			return e
@@ -111,7 +114,7 @@ func run() error {
 			return err
 		}
 	}
-	if len(s.agents) == 0 {
+	if !copying && len(s.agents) == 0 {
 		return errors.New("configure at least one -host")
 	}
 	syscall.Umask(0077)
@@ -141,6 +144,9 @@ func run() error {
 		}
 		defer s.store.close()
 		go s.store.maintain(ctx, cancel)
+	}
+	if copying {
+		return s.registryCopy(*importPath, *exportPath)
 	}
 	if *fence {
 		if err = s.fenceAgents(); err != nil {
