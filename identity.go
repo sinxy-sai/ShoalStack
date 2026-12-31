@@ -72,7 +72,7 @@ func writeFile(path string, data []byte) error {
 func (s *server) load() error {
 	f := filepath.Join(s.dir, "admin.token")
 	key, err := os.ReadFile(f)
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) && s.store == nil {
 		key = []byte(random(32) + "\n")
 		err = writeFile(f, key)
 	}
@@ -83,7 +83,12 @@ func (s *server) load() error {
 	if len(s.admin) < 32 {
 		return errors.New("invalid admin token file")
 	}
-	data, err := os.ReadFile(filepath.Join(s.dir, "state.json"))
+	var data []byte
+	if s.store != nil {
+		data, err = s.store.read()
+	} else {
+		data, err = os.ReadFile(filepath.Join(s.dir, "state.json"))
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		s.db.Projects = []account{{Project: project{"default", 8, 512, 1024}}}
 		return s.save()
@@ -97,6 +102,9 @@ func (s *server) save() error {
 	b, err := json.MarshalIndent(s.db, "", "  ")
 	if err != nil {
 		return err
+	}
+	if s.store != nil {
+		return s.store.transaction(b)
 	}
 	return writeFile(filepath.Join(s.dir, "state.json"), b)
 }
