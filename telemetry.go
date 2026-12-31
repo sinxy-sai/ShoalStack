@@ -136,7 +136,7 @@ func (r *recorder) WriteHeader(n int) { r.code = n; r.ResponseWriter.WriteHeader
 func (s *server) instrument(m http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.RLock()
-		who, _ := s.identity(r.Header.Get("Authorization"))
+		who, _ := s.requestUser(r)
 		s.mu.RUnlock()
 		res := &recorder{w, 200}
 		m.ServeHTTP(res, r)
