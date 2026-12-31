@@ -87,6 +87,9 @@ func (s *server) summary(v inventory, scope string) overview {
 }
 
 func (s *server) launch(ctx context.Context, v inventory, c create) (instance, error) {
+	return s.launchConfigured(ctx, v, launchRequest{create: c})
+}
+func (s *server) launchConfigured(ctx context.Context, v inventory, c launchRequest) (instance, error) {
 	var out instance
 	if !v.complete() {
 		return out, errors.New("inventory incomplete, creation suspended")
@@ -96,6 +99,9 @@ func (s *server) launch(ctx context.Context, v inventory, c create) (instance, e
 		return out, errors.New("invalid project, instance or network")
 	}
 	m := machine{ID: "vm-" + random(8), Project: c.Project, Name: c.Name, Image: c.Image, Network: c.Network}
+	if err := c.prepare(&m); err != nil {
+		return out, err
+	}
 	for _, f := range s.catalog() {
 		if f.Name == c.Flavor {
 			m.CPUs = f.CPUs
@@ -141,7 +147,7 @@ func (s *server) routes() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("PUT /api/v1/images/{host}/{name}", s.importImage)
 	for _, path := range []string{"GET /api/v1/flavors", "POST /api/v1/flavors", "DELETE /api/v1/flavors/{flavor}", "POST /api/v1/security-groups", "DELETE /api/v1/security-groups/{tenant}/{group}", "POST /api/v1/floating-ips", "DELETE /api/v1/floating-ips/{ip}", "POST /api/v1/volumes", "POST /api/v1/volumes/{id}/{action}", "DELETE /api/v1/volumes/{id}", "GET /api/v1/overview", "POST /api/v1/projects", "POST /api/v1/projects/{project}/rotate",
-		"DELETE /api/v1/projects/{project}", "POST /api/v1/instances", "GET /api/v1/instances/{id}/console",
+		"DELETE /api/v1/projects/{project}", "POST /api/v1/instances", "GET /api/v1/instances/{id}/metadata", "GET /api/v1/instances/{id}/console",
 		"POST /api/v1/instances/{id}/{action}", "DELETE /api/v1/instances/{id}"} {
 		m.HandleFunc(path, s.handle)
 	}
@@ -221,14 +227,14 @@ func (s *server) dispatch(r *http.Request, b []byte) (any, int, error) {
 		return s.summary(v, scope), 200, nil
 	}
 	if r.Pattern == "POST /api/v1/instances" {
-		var c create
+		var c launchRequest
 		if !decode(b, &c) {
 			return nil, 400, bad
 		}
 		if scope != "" && scope != c.Project {
 			return nil, 403, denied
 		}
-		d, err := s.launch(ctx, v, c)
+		d, err := s.launchConfigured(ctx, v, c)
 		if err != nil {
 			return nil, 409, err
 		}
@@ -249,6 +255,9 @@ func (s *server) dispatch(r *http.Request, b []byte) (any, int, error) {
 		return nil, 404, errors.New("instance not found")
 	}
 	d := *found
+	if r.Pattern == "GET /api/v1/instances/{id}/metadata" {
+		return map[string]string{"instance-id": d.ID, "local-hostname": d.Name, "project": d.Project, "network": d.Network, "image": d.Image}, 200, nil
+	}
 	path := "domains/" + id
 	action := r.PathValue("action")
 	if r.Method == "GET" || r.Method == "HEAD" {
@@ -268,7 +277,7 @@ func (s *server) dispatch(r *http.Request, b []byte) (any, int, error) {
 			}
 			in = req
 		}
-	case "eject", "enable-recovery", "disable-recovery", "start", "stop", "restart", "resume", "pause", "restore", "discard-snapshot":
+	case "shutdown", "guest-ping", "guest-os", "guest-network", "eject", "enable-recovery", "disable-recovery", "start", "stop", "restart", "resume", "pause", "restore", "discard-snapshot":
 	case "associate", "disassociate":
 		return s.associate(ctx, d, v, action, b)
 	case "migrate":

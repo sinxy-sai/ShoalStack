@@ -16,14 +16,16 @@ import (
 )
 
 type machine struct {
-	CPUs    int    `json:"cpus,omitempty"`
-	ID      string `json:"id"`
-	Project string `json:"project"`
-	Name    string `json:"name"`
-	Image   string `json:"image"`
-	Network string `json:"network"`
-	Memory  int    `json:"memoryMiB"`
-	Disk    int    `json:"diskMiB"`
+	Seed    *initSpec `json:"seed,omitempty"`
+	UEFI    bool      `json:"uefi,omitempty"`
+	CPUs    int       `json:"cpus,omitempty"`
+	ID      string    `json:"id"`
+	Project string    `json:"project"`
+	Name    string    `json:"name"`
+	Image   string    `json:"image"`
+	Network string    `json:"network"`
+	Memory  int       `json:"memoryMiB"`
+	Disk    int       `json:"diskMiB"`
 }
 type instance struct {
 	Ingress     *ingress `json:"ingress,omitempty"`
