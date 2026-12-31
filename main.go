@@ -93,7 +93,16 @@ func run() error {
 	key := flag.String("tls-key", "", "HTTPS private key")
 	exportPath := flag.String("registry-export", "", "export registry to new file and exit")
 	importPath := flag.String("registry-import", "", "import export into empty registry and exit")
+	edge := flag.String("edge", "", "serve static TCP/HTTP routes without the controller")
 	flag.Parse()
+	if *edge != "" {
+		if *services != "" || *endpoint != "" || *exportPath != "" || *importPath != "" || *remote != "" || len(s.agents) > 0 {
+			return errors.New("use a separate process for edge forwarding")
+		}
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		return runEdge(ctx, *edge)
+	}
 	copying := *exportPath != "" || *importPath != ""
 	if *placementFile != "" {
 		if e := s.readPolicy(*placementFile); e != nil {
