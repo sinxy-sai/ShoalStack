@@ -161,7 +161,7 @@ func (s *server) launchConfigured(ctx context.Context, v inventory, c launchRequ
 func (s *server) routes() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("PUT /api/v1/images/{host}/{name}", s.importImage)
-	for _, path := range []string{"GET /api/v1/subnets", "POST /api/v1/subnets", "DELETE /api/v1/subnets/{tenant}/{subnet}", "GET /api/v1/flavors", "POST /api/v1/flavors", "DELETE /api/v1/flavors/{flavor}", "POST /api/v1/security-groups", "DELETE /api/v1/security-groups/{tenant}/{group}", "POST /api/v1/floating-ips", "DELETE /api/v1/floating-ips/{ip}", "POST /api/v1/volumes", "POST /api/v1/volumes/{id}/{action}", "DELETE /api/v1/volumes/{id}", "GET /api/v1/overview", "POST /api/v1/projects", "POST /api/v1/projects/{project}/rotate",
+	for _, path := range []string{"GET /api/v1/users", "POST /api/v1/users", "DELETE /api/v1/users/{username}", "GET /api/v1/me", "GET /api/v1/subnets", "POST /api/v1/subnets", "DELETE /api/v1/subnets/{tenant}/{subnet}", "GET /api/v1/flavors", "POST /api/v1/flavors", "DELETE /api/v1/flavors/{flavor}", "POST /api/v1/security-groups", "DELETE /api/v1/security-groups/{tenant}/{group}", "POST /api/v1/floating-ips", "DELETE /api/v1/floating-ips/{ip}", "POST /api/v1/volumes", "POST /api/v1/volumes/{id}/{action}", "DELETE /api/v1/volumes/{id}", "GET /api/v1/overview", "POST /api/v1/projects", "POST /api/v1/projects/{project}/rotate",
 		"DELETE /api/v1/projects/{project}", "POST /api/v1/instances", "GET /api/v1/instances/{id}/metadata", "GET /api/v1/instances/{id}/console",
 		"POST /api/v1/instances/{id}/{action}", "DELETE /api/v1/instances/{id}"} {
 		m.HandleFunc(path, s.handle)
@@ -201,9 +201,19 @@ func decode(b []byte, dst any) bool {
 	return d.Decode(dst) == nil && d.Decode(&struct{}{}) == io.EOF
 }
 func (s *server) dispatch(r *http.Request, b []byte) (any, int, error) {
-	scope, ok := s.authenticate(r.Header.Get("Authorization"))
+	who, ok := s.identity(r.Header.Get("Authorization"))
+	scope := who.Project
 	if !ok {
 		return nil, 401, errors.New("invalid access token")
+	}
+	if !who.permits(r) {
+		return nil, 403, errors.New("role denied")
+	}
+	if r.Pattern == "GET /api/v1/me" {
+		return who, 200, nil
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/v1/users") {
+		return s.users(r, b)
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/v1/subnets") {
 		return s.subnets(r, b, scope)
@@ -368,7 +378,7 @@ func (s *server) manage(ctx context.Context, name string, remove bool) (any, int
 	out := map[string]string{}
 	if remove {
 		v := s.scan(ctx)
-		if name == "default" || slices.ContainsFunc(s.db.Subnets, func(n subnet) bool { return n.Project == name }) || slices.ContainsFunc(s.db.Addresses, func(a address) bool { return a.Project == name }) || slices.ContainsFunc(s.db.Groups, func(g securityGroup) bool { return g.Project == name }) || !v.complete() || slices.ContainsFunc(v.Volumes, func(v volume) bool { return v.Project == name }) || slices.ContainsFunc(v.Instances, func(d instance) bool { return d.Project == name }) {
+		if name == "default" || slices.ContainsFunc(s.db.Users, func(p principal) bool { return p.User.Project == name }) || slices.ContainsFunc(s.db.Subnets, func(n subnet) bool { return n.Project == name }) || slices.ContainsFunc(s.db.Addresses, func(a address) bool { return a.Project == name }) || slices.ContainsFunc(s.db.Groups, func(g securityGroup) bool { return g.Project == name }) || !v.complete() || slices.ContainsFunc(v.Volumes, func(v volume) bool { return v.Project == name }) || slices.ContainsFunc(v.Instances, func(d instance) bool { return d.Project == name }) {
 			return nil, 409, errors.New("require complete inventory and an empty non-default project")
 		}
 		s.db.Projects = slices.Delete(s.db.Projects, i, i+1)
