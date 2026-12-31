@@ -13,6 +13,10 @@ type initSpec struct {
 	NetworkConfig string `json:"networkConfig,omitempty"`
 }
 type launchRequest struct {
+	Zone        string `json:"zone,omitempty"`
+	Avoid       string `json:"avoidInstance,omitempty"`
+	RequireKVM  bool   `json:"requireKVM,omitempty"`
+	ImageDigest string `json:"imageSHA256,omitempty"`
 	create
 	initSpec
 	UEFI bool `json:"uefi,omitempty"`

@@ -18,16 +18,20 @@ import (
 )
 
 type machine struct {
-	Seed    *initSpec `json:"seed,omitempty"`
-	UEFI    bool      `json:"uefi,omitempty"`
-	CPUs    int       `json:"cpus,omitempty"`
-	ID      string    `json:"id"`
-	Project string    `json:"project"`
-	Name    string    `json:"name"`
-	Image   string    `json:"image"`
-	Network string    `json:"network"`
-	Memory  int       `json:"memoryMiB"`
-	Disk    int       `json:"diskMiB"`
+	ImageDigest string    `json:"imageSHA256,omitempty"`
+	FixedIP     string    `json:"fixedIP,omitempty"`
+	LAN         *lanSpec  `json:"lan,omitempty"`
+	RequireKVM  bool      `json:"requireKVM,omitempty"`
+	Seed        *initSpec `json:"seed,omitempty"`
+	UEFI        bool      `json:"uefi,omitempty"`
+	CPUs        int       `json:"cpus,omitempty"`
+	ID          string    `json:"id"`
+	Project     string    `json:"project"`
+	Name        string    `json:"name"`
+	Image       string    `json:"image"`
+	Network     string    `json:"network"`
+	Memory      int       `json:"memoryMiB"`
+	Disk        int       `json:"diskMiB"`
 }
 type instance struct {
 	Ingress     *ingress `json:"ingress,omitempty"`
@@ -46,6 +50,13 @@ type instance struct {
 	Rx       uint64 `json:"rxBytes"`
 }
 type host struct {
+	Zone        string   `json:"zone,omitempty"`
+	KVM         bool     `json:"kvm,omitempty"`
+	CPU         int      `json:"vcpus,omitempty"`
+	UsedCPU     int      `json:"usedVcpus,omitempty"`
+	PortFilter  bool     `json:"portFilter,omitempty"`
+	LocalDHCP   bool     `json:"localDHCP,omitempty"`
+	DigestCheck bool     `json:"digestCheck,omitempty"`
 	Maintenance bool     `json:"maintenance,omitempty"`
 	Faults      []string `json:"faults,omitempty"`
 	LastSeen    int64    `json:"lastSeen,omitempty"`
@@ -195,7 +206,7 @@ func (v inventory) place(m machine, requested string) string {
 		if requested != "" && requested != h.Name {
 			continue
 		}
-		if !h.Online || h.Maintenance || len(h.Faults) > 0 || !v.compatible(m, h) || h.Slots <= h.UsedSlots || h.Memory-h.UsedRAM < m.Memory || h.Storage-h.UsedDisk < m.Disk {
+		if h.CPU > 0 && h.CPU-h.UsedCPU < m.CPUs || m.RequireKVM && !h.KVM || m.LAN != nil && !h.LocalDHCP || !h.Online || h.Maintenance || len(h.Faults) > 0 || !v.compatible(m, h) || h.Slots <= h.UsedSlots || h.Memory-h.UsedRAM < m.Memory || h.Storage-h.UsedDisk < m.Disk {
 			continue
 		}
 		privateDisk := requested != "" && (strings.HasSuffix(m.Image, ".qcow2") || strings.HasSuffix(m.Image, ".raw")) && slices.ContainsFunc(v.Instances, func(x instance) bool { return x.ID == m.ID && x.ID != "" })

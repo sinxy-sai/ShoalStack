@@ -17,6 +17,7 @@ import (
 )
 
 type server struct {
+	placement  placementPolicy
 	federation *federation
 	writer     sync.Mutex
 	cancels    map[string]context.CancelFunc
@@ -143,12 +144,24 @@ func (s *server) launchID(ctx context.Context, v inventory, c launchRequest, id 
 	if err := p.allows(quota, m, false); err != nil {
 		return out, err
 	}
-	dest := v.place(m, c.Host)
+	choices, err := s.candidates(v, quota, &m, c)
+	if err != nil {
+		return out, err
+	}
+	dest := choices.place(m, c.Host)
 	if dest == "" {
 		return out, errors.New("no available host with this image and capacity")
 	}
 	if err := s.reserveOn(&m, dest); err != nil {
 		return out, err
+	}
+	for _, h := range choices.Hosts {
+		if h.Name == dest {
+			if e := s.setAddress(h, &m); e != nil {
+				s.release(m.ID)
+				return out, e
+			}
+		}
 	}
 	a := s.agents[dest]
 	// Invalidate before reservation. A lost acknowledgement must fail closed.
@@ -192,6 +205,7 @@ func (s *server) routes() http.Handler {
 	}
 	m.HandleFunc("GET /api/v1/services", s.handle)
 	m.HandleFunc("GET /api/v1/monitoring", s.handle)
+	m.HandleFunc("POST /api/v1/replicas/{name}", s.replicate)
 	m.HandleFunc("PUT /api/v1/images/{host}/{name}", s.importImage)
 	for _, path := range []string{"GET /api/v1/users", "POST /api/v1/users", "DELETE /api/v1/users/{username}", "GET /api/v1/me", "GET /api/v1/subnets", "POST /api/v1/subnets", "DELETE /api/v1/subnets/{tenant}/{subnet}", "GET /api/v1/flavors", "POST /api/v1/flavors", "DELETE /api/v1/flavors/{flavor}", "POST /api/v1/security-groups", "DELETE /api/v1/security-groups/{tenant}/{group}", "POST /api/v1/floating-ips", "DELETE /api/v1/floating-ips/{ip}", "POST /api/v1/volumes", "POST /api/v1/volumes/{id}/{action}", "DELETE /api/v1/volumes/{id}", "GET /api/v1/overview", "POST /api/v1/projects", "POST /api/v1/projects/{project}/rotate",
 		"DELETE /api/v1/projects/{project}", "POST /api/v1/instances", "GET /api/v1/instances/{id}/metadata", "GET /api/v1/instances/{id}/console",
