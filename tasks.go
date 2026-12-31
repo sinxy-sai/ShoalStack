@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -68,7 +69,8 @@ func (s *server) taskRoute(r *http.Request, b []byte) (any, int, error) {
 	digest := sha256.Sum256(append([]byte(r.Method+" "+r.URL.Path+"\n"), b...))
 	id := r.PathValue("task")
 	submit := r.Method == "POST"
-	if submit && (!who.permits(r) || !strings.HasPrefix(r.Pattern, "POST /api/v1/instances") && r.Pattern != "POST /api/v1/stacks" || r.PathValue("action") == "console") {
+	evacuation := who.Role == "admin" && r.Pattern == "POST /api/v1/hosts/{node}/{mode}" && r.PathValue("mode") == "evacuate"
+	if submit && !evacuation && (!who.permits(r) || !strings.HasPrefix(r.Pattern, "POST /api/v1/instances") && r.Pattern != "POST /api/v1/stacks" || r.PathValue("action") == "console") {
 		return nil, 403, errors.New("operation not supported as a task")
 	}
 	if submit && !slug.MatchString(r.Header.Get("Idempotency-Key")) {
@@ -189,6 +191,12 @@ func (s *server) runTask(r *http.Request, b []byte, id string) {
 	if err != nil {
 		t.State = "failed"
 		if status >= 500 || r.Context().Err() != nil || strings.Contains(err.Error(), "unconfirmed") || strings.Contains(err.Error(), "unavailable") {
+			t.State = "inspect"
+		}
+	}
+	if report, ok := res.(drainReport); ok {
+		t.Resource = fmt.Sprintf("moved %d, remaining %d", len(report.Moves), len(report.Remaining))
+		if len(report.Remaining) > 0 {
 			t.State = "inspect"
 		}
 	}

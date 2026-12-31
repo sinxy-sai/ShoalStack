@@ -36,6 +36,9 @@ type VM = Flavor & {
 };
 type Host = {
   fabric?: string;
+  maintenance?: boolean;
+  faults?: string[];
+  zone?: string;
   name: string;
   online: boolean;
   images: string[] | null;
@@ -644,17 +647,21 @@ function renderTable() {
     case "host":
       table(
         "宿主资源池",
-        ["名称", "状态", "运行与暂停", "内存 (MiB)", "磁盘 (MiB)", "镜像"],
+        ["名称", "状态", "运行与暂停", "内存 (MiB)", "磁盘 (MiB)", "镜像", "维护"],
         data.hosts.map((h) => [
           esc(h.name),
-          status(h.online ? "online" : "offline"),
+          status(h.online ? (h.maintenance ? "维护中" : "online") : "offline") + esc(h.faults?.join(", ")),
           ...(!h.online
-            ? ["—", "—", "—", "—"]
+            ? ["—", "—", "—", "—", "—"]
             : [
                 h.usedSlots + " / " + h.slots,
                 h.usedMiB + " / " + h.memoryMiB,
                 h.usedDiskMiB + " / " + h.storageMiB,
                 esc(h.images?.join(", ")),
+                h.maintenance
+                  ? button("evacuate", "迁出", h.name, "link") +
+                    button("activate", "恢复调度", h.name, "link")
+                  : button("drain", "暂停调度", h.name, "link"),
               ]),
         ]),
       );
@@ -935,6 +942,23 @@ document.addEventListener("click", (e) => {
       break;
     case "neighbor":
       if (d) createInstance("", d);
+      break;
+    case "drain":
+    case "activate":
+    case "evacuate":
+      if (
+        confirm(
+          op === "evacuate"
+            ? "将逐台迁出可迁移实例。完成后请核对剩余实例和本地卷。"
+            : "确认更改 " + id + " 的调度状态？",
+        )
+      )
+        void safely(async () => {
+          const path = "hosts/" + id + "/" + op;
+          if (op === "evacuate") await enqueue(path);
+          else await api(path, "POST");
+          await refresh();
+        });
       break;
     case "newUser":
       show(

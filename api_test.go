@@ -361,7 +361,15 @@ func TestStackX86(t *testing.T) {
 	post("migrate", map[string]string{"host": "reef"}, 400)
 	post("migrate", map[string]string{"host": "/tmp/peer.sock"}, 400)
 	for _, node := range []string{"peer", "reef"} {
-		post("migrate", map[string]string{"host": node}, 200)
+		if node == "peer" {
+			check(t, request(s, token, "POST", "hosts/reef/drain", nil), 403)
+			check(t, request(s, s.admin, "POST", "hosts/reef/evacuate", nil), 409)
+			check(t, request(s, s.admin, "POST", "hosts/reef/drain", nil), 200)
+			check(t, request(s, s.admin, "POST", "hosts/reef/evacuate", nil), 200)
+			check(t, request(s, s.admin, "POST", "hosts/reef/activate", nil), 200)
+		} else {
+			post("migrate", map[string]string{"host": node}, 200)
+		}
 		inv := s.scan(context.Background())
 		matches := 0
 		for _, vm := range inv.Instances {
