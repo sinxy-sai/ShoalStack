@@ -21,7 +21,7 @@ func (s *server) volumeRoute(r *http.Request, b []byte, v inventory, scope strin
 	var in any
 	path, op, code := "volumes", "create", 201
 	if id == "" {
-		if !decode(b, &vol) || vol.ID != "" || vol.Attached != "" || !slug.MatchString(vol.Name) || vol.Disk < 1 || vol.Disk > 1024 {
+		if !decode(b, &vol) || vol.ID != "" || vol.Attached != "" || !slug.MatchString(vol.Name) || vol.Disk < 1 || vol.Disk > 2097152 {
 			return nil, 400, errors.New("invalid volume")
 		}
 		if scope != "" && vol.Project != scope {
@@ -63,7 +63,7 @@ func (s *server) volumeRoute(r *http.Request, b []byte, v inventory, scope strin
 			var req struct {
 				Instance string `json:"instance"`
 			}
-			if (op != "attach" && op != "detach") || !decode(b, &req) || !slug.MatchString(req.Instance) {
+			if (op != "hot-attach" && op != "hot-detach" && op != "attach" && op != "detach") || !decode(b, &req) || !slug.MatchString(req.Instance) {
 				return nil, 400, errors.New("invalid attachment")
 			}
 			found := false

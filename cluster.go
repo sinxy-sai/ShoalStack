@@ -107,9 +107,9 @@ func (s *server) heartbeat(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			s.mu.RLock()
-			s.sample(s.scan(ctx), time.Now().Unix())
-			s.mu.RUnlock()
+			s.mu.Lock()
+			s.measure(s.scan(ctx), time.Now().Unix())
+			s.mu.Unlock()
 		}
 	}
 }

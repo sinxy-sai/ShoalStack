@@ -415,3 +415,24 @@ func TestStandby(t *testing.T) {
 		t.Fatal("standby lost lock")
 	}
 }
+
+func TestStackTemplate(t *testing.T) {
+	sock := os.Getenv("SHOAL_TEST_SOCKET")
+	if sock == "" {
+		t.Skip("make integration")
+	}
+	s := testServer(t)
+	s.agents["node"] = connect("node", sock)
+	spec := map[string]any{"project": "default", "name": "batch", "nodes": []any{map[string]any{"count": 2, "name": "web", "network": "lan", "image": "harbor.bin", "flavor": "t1.small"}}}
+	w := request(s, s.admin, "POST", "stacks", spec)
+	check(t, w, 201)
+	var st stack
+	if json.Unmarshal(w.Body.Bytes(), &st) != nil || len(st.Members) != 2 || st.State != "ready" {
+		t.Fatal(w.Body.String())
+	}
+	check(t, request(s, s.admin, "DELETE", "stacks/default/batch", nil), 409)
+	for _, id := range st.Members {
+		check(t, request(s, s.admin, "POST", "instances/"+id+"/stop", nil), 200)
+	}
+	check(t, request(s, s.admin, "DELETE", "stacks/default/batch", nil), 200)
+}

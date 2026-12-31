@@ -30,8 +30,10 @@ type server struct {
 	dir, admin string
 }
 type overview struct {
-	Groups    []securityGroup `json:"securityGroups"`
-	Addresses []address       `json:"floatingIPs"`
+	Stacks     []stack         `json:"stacks"`
+	Statements []statement     `json:"statements"`
+	Groups     []securityGroup `json:"securityGroups"`
+	Addresses  []address       `json:"floatingIPs"`
 	inventory
 	Admin    bool      `json:"admin"`
 	Projects []project `json:"projects"`
@@ -57,6 +59,18 @@ func (s *server) project(name string) *project {
 }
 func (s *server) summary(v inventory, scope string) overview {
 	o := overview{Admin: scope == "", inventory: v, Flavors: s.catalog(), Events: []event{}}
+	o.Stacks = []stack{}
+	for _, x := range s.db.Stacks {
+		if scope == "" || x.Project == scope {
+			o.Stacks = append(o.Stacks, x)
+		}
+	}
+	o.Statements = []statement{}
+	for _, x := range s.db.Bills {
+		if scope == "" || x.Project == scope {
+			o.Statements = append(o.Statements, x)
+		}
+	}
 	o.Groups = []securityGroup{}
 	o.Addresses = []address{}
 	for _, g := range s.db.Groups {
@@ -94,6 +108,9 @@ func (s *server) launch(ctx context.Context, v inventory, c create) (instance, e
 	return s.launchConfigured(ctx, v, launchRequest{create: c})
 }
 func (s *server) launchConfigured(ctx context.Context, v inventory, c launchRequest) (instance, error) {
+	return s.launchID(ctx, v, c, "vm-"+random(8))
+}
+func (s *server) launchID(ctx context.Context, v inventory, c launchRequest, id string) (instance, error) {
 	var out instance
 	quota, known := v.reservedInventory()
 	if !known {
@@ -103,7 +120,7 @@ func (s *server) launchConfigured(ctx context.Context, v inventory, c launchRequ
 	if p == nil || !slug.MatchString(c.Name) || !slug.MatchString(c.Network) {
 		return out, errors.New("invalid project, instance or network")
 	}
-	m := machine{ID: "vm-" + random(8), Project: c.Project, Name: c.Name, Image: c.Image, Network: c.Network}
+	m := machine{ID: id, Project: c.Project, Name: c.Name, Image: c.Image, Network: c.Network}
 	if err := c.prepare(&m); err != nil {
 		return out, err
 	}
@@ -163,6 +180,9 @@ func (s *server) launchConfigured(ctx context.Context, v inventory, c launchRequ
 
 func (s *server) routes() http.Handler {
 	m := http.NewServeMux()
+	for _, pattern := range []string{"GET /api/v1/stacks", "POST /api/v1/stacks", "DELETE /api/v1/stacks/{tenant}/{stack}", "GET /api/v1/billing", "PUT /api/v1/rates"} {
+		m.HandleFunc(pattern, s.handle)
+	}
 	m.HandleFunc("GET /api/v1/services", s.handle)
 	m.HandleFunc("GET /api/v1/monitoring", s.handle)
 	m.HandleFunc("PUT /api/v1/images/{host}/{name}", s.importImage)
@@ -188,7 +208,13 @@ func (s *server) handle(w http.ResponseWriter, r *http.Request) {
 	} else {
 		s.mu.Lock()
 	}
-	res, status, err := s.dispatch(r, body)
+	var res any
+	var status int
+	if !readOnly && s.store != nil && s.store.transaction(nil) != nil {
+		status, err = 503, errors.New("expired controller lease")
+	} else {
+		res, status, err = s.dispatch(r, body)
+	}
 	if readOnly {
 		s.mu.RUnlock()
 	} else {
@@ -219,6 +245,12 @@ func (s *server) dispatch(r *http.Request, b []byte) (any, int, error) {
 	}
 	if !who.permits(r) {
 		return nil, 403, errors.New("role denied")
+	}
+	if r.Pattern == "GET /api/v1/billing" || r.Pattern == "PUT /api/v1/rates" {
+		return s.billRoute(r, b, scope)
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/v1/stacks") {
+		return s.stackRoute(r, b, scope)
 	}
 	if r.Pattern == "GET /api/v1/me" {
 		return who, 200, nil
@@ -316,6 +348,10 @@ func (s *server) dispatch(r *http.Request, b []byte) (any, int, error) {
 			}
 			in = req
 		}
+	case "backup":
+		if scope != "" {
+			return nil, 403, denied
+		}
 	case "shutdown", "guest-ping", "guest-os", "guest-network", "eject", "enable-recovery", "disable-recovery", "start", "stop", "restart", "resume", "pause", "restore", "discard-snapshot":
 	case "associate", "disassociate":
 		return s.associate(ctx, d, v, action, b)
@@ -389,10 +425,11 @@ func (s *server) manage(ctx context.Context, name string, remove bool) (any, int
 	out := map[string]string{}
 	if remove {
 		v := s.scan(ctx)
-		if name == "default" || slices.ContainsFunc(s.db.Users, func(p principal) bool { return p.User.Project == name }) || slices.ContainsFunc(s.db.Subnets, func(n subnet) bool { return n.Project == name }) || slices.ContainsFunc(s.db.Addresses, func(a address) bool { return a.Project == name }) || slices.ContainsFunc(s.db.Groups, func(g securityGroup) bool { return g.Project == name }) || !v.complete() || slices.ContainsFunc(v.Volumes, func(v volume) bool { return v.Project == name }) || slices.ContainsFunc(v.Instances, func(d instance) bool { return d.Project == name }) {
+		if name == "default" || slices.ContainsFunc(s.db.Stacks, func(x stack) bool { return x.Project == name }) || slices.ContainsFunc(s.db.Users, func(p principal) bool { return p.User.Project == name }) || slices.ContainsFunc(s.db.Subnets, func(n subnet) bool { return n.Project == name }) || slices.ContainsFunc(s.db.Addresses, func(a address) bool { return a.Project == name }) || slices.ContainsFunc(s.db.Groups, func(g securityGroup) bool { return g.Project == name }) || !v.complete() || slices.ContainsFunc(v.Volumes, func(v volume) bool { return v.Project == name }) || slices.ContainsFunc(v.Instances, func(d instance) bool { return d.Project == name }) {
 			return nil, 409, errors.New("require complete inventory and an empty non-default project")
 		}
 		s.db.Projects = slices.Delete(s.db.Projects, i, i+1)
+		s.db.Bills = slices.DeleteFunc(slices.Clone(old.Bills), func(x statement) bool { return x.Project == name })
 		s.db.Events = slices.DeleteFunc(slices.Clone(old.Events), func(e event) bool { return e.Project == name })
 	} else {
 		out["token"] = random(32)
