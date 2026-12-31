@@ -67,6 +67,9 @@ func (s *server) sample(v inventory, now int64) {
 		if !h.Online {
 			active = append(active, h.Name+" offline")
 		} else {
+			if len(h.Faults) > 0 {
+				active = append(active, h.Name+" quarantine")
+			}
 			if h.Memory > 0 && 100*h.UsedRAM >= 90*h.Memory {
 				active = append(active, h.Name+" RAM >= 90%")
 			}

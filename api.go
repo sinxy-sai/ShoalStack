@@ -58,7 +58,7 @@ func (s *server) project(name string) *project {
 	return nil
 }
 func (s *server) summary(v inventory, scope string) overview {
-	o := overview{Admin: scope == "", inventory: v, Flavors: s.catalog(), Events: []event{}}
+	o := overview{Admin: scope == "", inventory: v.display(), Flavors: s.catalog(), Events: []event{}}
 	o.Stacks = []stack{}
 	for _, x := range s.db.Stacks {
 		if scope == "" || x.Project == scope {
@@ -144,7 +144,7 @@ func (s *server) launchID(ctx context.Context, v inventory, c launchRequest, id 
 	if dest == "" {
 		return out, errors.New("no available host with this image and capacity")
 	}
-	if err := s.reserve(&m); err != nil {
+	if err := s.reserveOn(&m, dest); err != nil {
 		return out, err
 	}
 	a := s.agents[dest]
@@ -160,6 +160,7 @@ func (s *server) launchID(ctx context.Context, v inventory, c launchRequest, id 
 		}
 		return out, err
 	}
+	s.confirm(m.ID)
 	if err := a.call(ctx, "POST", "domains/"+m.ID+"/start", nil, &out); err != nil {
 		var refusal rejected
 		if !errors.As(err, &refusal) {
@@ -321,6 +322,9 @@ func (s *server) dispatch(r *http.Request, b []byte) (any, int, error) {
 			}
 			found = &d
 		}
+	}
+	if found == nil && v.stale(id, scope) {
+		return nil, 503, errors.New("host offline, instance status unknown")
 	}
 	if found == nil || !slug.MatchString(id) {
 		return nil, 404, errors.New("instance not found")

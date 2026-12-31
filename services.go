@@ -39,6 +39,7 @@ type service struct {
 	active       map[string]int
 	last         time.Time
 	idle         int
+	drainingAt   time.Time
 }
 
 func (p policy) validate() error {
@@ -155,6 +156,22 @@ func (p *service) plan(v inventory, now time.Time) (instance, string) {
 	if !v.complete() || now.Sub(p.last) < time.Minute {
 		return instance{}, ""
 	}
+	healthy := 0
+	for _, d := range up {
+		if p.drain[d.ID] {
+			// A successful ACPI request does not mean the guest actually stopped.
+			// Never start a second drain while the first one is unconfirmed.
+			if now.Sub(p.drainingAt) >= 2*time.Minute {
+				delete(p.drain, d.ID)
+				p.last = now
+				p.idle = 0
+			}
+			return instance{}, ""
+		}
+		if p.ready[d.ID] {
+			healthy++
+		}
+	}
 	if len(up) < p.Min || load >= len(up)*p.Target {
 		p.idle = 0
 		if len(down) > 0 {
@@ -166,7 +183,8 @@ func (p *service) plan(v inventory, now time.Time) (instance, string) {
 		if p.idle >= 4 {
 			for i := len(up) - 1; i >= 0; i-- {
 				d := up[i]
-				if x86(d.Image) && p.active[d.ID] == 0 && !p.drain[d.ID] {
+				if (!p.ready[d.ID] || healthy > p.Min) && x86(d.Image) && p.active[d.ID] == 0 && !p.drain[d.ID] {
+					p.drainingAt = now
 					p.drain[d.ID] = true
 					p.last = now
 					p.idle = 0
