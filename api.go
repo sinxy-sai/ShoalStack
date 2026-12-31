@@ -17,7 +17,8 @@ import (
 )
 
 type server struct {
-	pool []string
+	cache nodeCache
+	pool  []string
 	// Serialize mutating calls across the quota check and host reservation.
 	mu         sync.RWMutex
 	agents     map[string]agent
@@ -80,7 +81,7 @@ func (s *server) summary(v inventory, scope string) overview {
 		o.Instances = slices.DeleteFunc(o.Instances, func(d instance) bool { return d.Project != scope })
 		// Expose image names, not other tenants' allocation counters.
 		for i, h := range o.Hosts {
-			o.Hosts[i] = host{Name: h.Name, Fabric: h.Fabric, Online: h.Online, Images: h.Images}
+			o.Hosts[i] = host{Name: h.Name, Fabric: h.Fabric, Online: h.Online, LastSeen: h.LastSeen, Images: h.Images}
 		}
 	}
 	return o
@@ -91,7 +92,8 @@ func (s *server) launch(ctx context.Context, v inventory, c create) (instance, e
 }
 func (s *server) launchConfigured(ctx context.Context, v inventory, c launchRequest) (instance, error) {
 	var out instance
-	if !v.complete() {
+	quota, known := v.reservedInventory()
+	if !known {
 		return out, errors.New("inventory incomplete, creation suspended")
 	}
 	p := s.project(c.Project)
@@ -115,7 +117,7 @@ func (s *server) launchConfigured(ctx context.Context, v inventory, c launchRequ
 	if m.Memory == 0 {
 		return out, errors.New("unknown flavor")
 	}
-	if err := p.allows(v, m, false); err != nil {
+	if err := p.allows(quota, m, false); err != nil {
 		return out, err
 	}
 	dest := v.place(m, c.Host)
@@ -123,6 +125,11 @@ func (s *server) launchConfigured(ctx context.Context, v inventory, c launchRequ
 		return out, errors.New("no available host with this image and capacity")
 	}
 	a := s.agents[dest]
+	// Invalidate before reservation. A lost acknowledgement must fail closed.
+	s.cache.mu.Lock()
+	delete(s.cache.recent, dest)
+	s.cache.mu.Unlock()
+	defer s.scan(ctx)
 	if err := a.call(ctx, "POST", "domains", m, &out); err != nil {
 		return out, err
 	}
@@ -290,7 +297,11 @@ func (s *server) dispatch(r *http.Request, b []byte) (any, int, error) {
 		if !v.complete() || d.State != "running" || !x86(d.Image) || v.place(d.machine, req.Host) == "" || slices.ContainsFunc(v.Volumes, func(vol volume) bool { return vol.Attached == d.ID }) {
 			return nil, 409, errors.New("require running x86 without a volume and a compatible destination")
 		}
-		in = map[string]string{"target": s.sockets[req.Host]}
+		target := s.sockets[req.Host]
+		if strings.HasPrefix(s.sockets[d.Host], "peer:") || strings.HasPrefix(target, "peer:") {
+			target = "peer:" + req.Host
+		}
+		in = map[string]string{"target": target}
 	case "snapshot":
 		if !v.complete() {
 			return nil, 409, errors.New("inventory incomplete")
@@ -315,6 +326,10 @@ func (s *server) dispatch(r *http.Request, b []byte) (any, int, error) {
 		path += "/" + action
 	}
 	var res json.RawMessage
+	if action == "migrate" || action == "snapshot" {
+		s.invalidate()
+		defer s.scan(ctx)
+	}
 	if err := s.agents[d.Host].call(ctx, r.Method, path, in, &res); err != nil {
 		return nil, 409, err
 	}

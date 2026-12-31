@@ -44,6 +44,9 @@ type instance struct {
 	Rx       uint64 `json:"rxBytes"`
 }
 type host struct {
+	LastSeen  int64 `json:"lastSeen,omitempty"`
+	reserved  []instance
+	held      []volume
 	Fabric    string   `json:"fabric,omitempty"`
 	Name      string   `json:"name"`
 	Online    bool     `json:"online"`
@@ -139,13 +142,13 @@ func (s *server) scan(ctx context.Context) inventory {
 			var r report
 			ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 			defer cancel()
-			if err := a.call(ctx, "GET", "host", nil, &r); err != nil {
+			if !a.alive(ctx) || a.call(ctx, "GET", "host", nil, &r) != nil {
 				r = report{}
 			} else {
 				r.Online = true
 			}
 			r.Name = a.name
-			ch <- r
+			ch <- s.observe(r)
 		}()
 	}
 	v := inventory{Volumes: []volume{}, Hosts: []host{}, Instances: []instance{}}

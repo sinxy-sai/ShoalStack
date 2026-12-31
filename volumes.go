@@ -80,6 +80,10 @@ func (s *server) volumeRoute(r *http.Request, b []byte, v inventory, scope strin
 		}
 	}
 	var out volume
+	if r.Pattern == "POST /api/v1/volumes" {
+		s.invalidate()
+		defer s.scan(r.Context())
+	}
 	if err := s.agents[vol.Host].call(r.Context(), r.Method, path, in, &out); err != nil {
 		return nil, 409, err
 	}

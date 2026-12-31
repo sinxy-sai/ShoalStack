@@ -79,7 +79,13 @@ func run() error {
 		paths[abs] = true
 		return nil
 	})
+	remote := flag.String("nodes", "", "JSON registry of remote management endpoints")
 	flag.Parse()
+	if *remote != "" {
+		if err := s.register(*remote); err != nil {
+			return err
+		}
+	}
 	if len(s.agents) == 0 {
 		return errors.New("configure at least one -host")
 	}
@@ -103,6 +109,7 @@ func run() error {
 	if err = s.load(); err != nil {
 		return err
 	}
+	go s.heartbeat(ctx)
 	httpd := http.Server{Addr: *addr, Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Minute, WriteTimeout: 31 * time.Minute, IdleTimeout: 60 * time.Second}
 	done := make(chan struct{})
 	go func() {
