@@ -81,6 +81,8 @@ func run() error {
 	})
 	remote := flag.String("nodes", "", "JSON registry of remote management endpoints")
 	fabric := flag.String("dhcp-fabric", "", "private ReefVirt LAN directory")
+	endpoint := flag.String("etcd", "", "etcd v3 gateway URL")
+	namespace := flag.String("cluster", "default", "isolated registry name")
 	flag.Parse()
 	if *remote != "" {
 		if err := s.register(*remote); err != nil {
@@ -107,6 +109,17 @@ func run() error {
 	if ctx.Err() != nil {
 		return nil
 	}
+	if *endpoint != "" {
+		s.store, err = openStore(*endpoint, *namespace)
+		if err != nil {
+			return err
+		}
+		if err = s.store.acquire(ctx, *standby); err != nil {
+			return err
+		}
+		defer s.store.close()
+		go s.store.maintain(ctx, cancel)
+	}
 	if err = s.load(); err != nil {
 		return err
 	}
@@ -118,7 +131,7 @@ func run() error {
 		defer closeDHCP()
 	}
 	go s.heartbeat(ctx)
-	httpd := http.Server{Addr: *addr, Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Minute, WriteTimeout: 31 * time.Minute, IdleTimeout: 60 * time.Second}
+	httpd := http.Server{Addr: *addr, Handler: s.gate(s.handler()), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Minute, WriteTimeout: 31 * time.Minute, IdleTimeout: 60 * time.Second}
 	done := make(chan struct{})
 	go func() {
 		<-ctx.Done()

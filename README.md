@@ -195,3 +195,9 @@ DHCP 服务使用 `-dhcp-fabric /absolute/private/fabric` 接入本地 ReefVirt 
 ## 用户与角色
 
 管理员 POST /api/v1/users，正文 `{"name":"lin","project":"default","role":"compute"}`，仅创建时返回一次令牌。可用 expires 指定 Unix 到期秒数，默认一天，最长 90 天。GET /api/v1/users 列出用户，DELETE /api/v1/users/lin 立即撤销，改换角色时重新签发。GET /api/v1/me 查询自身身份。viewer 可读项目资源但不能读取串口，compute 另可创建与启停虚拟机，operator 拥有原项目令牌权限。原管理员和项目令牌仍有效，用户令牌按角色及项目双重授权。
+
+## 分布式控制面
+
+可选 `-etcd https://etcd-gateway:2379 -cluster prod` 使用 etcd v3 JSON gateway。设置 SHOAL_ETCD_CA、SHOAL_ETCD_CERT、SHOAL_ETCD_KEY 文件路径，授权专用前缀 /shoal/prod/。仅本机回环允许 HTTP。每台控制器需预置相同的私有 admin.token，使用一致的节点与地址池配置、不同的本地状态目录，对外使用健康检查负载均衡器。空命名空间会新建默认项目，不会自动导入本地 state.json。
+
+备机增加 -standby。选主用 15 秒租约，每 4 秒刷新；写注册表时由事务核对所有权。丢失租约停止服务，备机重新加载状态。状态为单个 JSON 值，受 etcd 请求大小限制。需管理员维护 etcd 法定多数与备份。节点已执行的在途操作不能由数据库事务撤销，切换时应核对实例清单。

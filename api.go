@@ -17,6 +17,7 @@ import (
 )
 
 type server struct {
+	store *store
 	cache nodeCache
 	pool  []string
 	// Serialize mutating calls across the quota check and host reservation.
