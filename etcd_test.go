@@ -30,6 +30,9 @@ func TestEtcdTakeover(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer a.close()
+	if a.epoch == "" {
+		t.Fatal("missing transaction revision")
+	}
 	if e = a.renew(ctx); e != nil {
 		t.Fatal(e)
 	}
@@ -47,6 +50,9 @@ func TestEtcdTakeover(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer b.close()
+	if a.epoch == b.epoch {
+		t.Fatal("reused revision")
+	}
 	if a.transaction([]byte("{}")) == nil {
 		t.Fatal("stale write")
 	}

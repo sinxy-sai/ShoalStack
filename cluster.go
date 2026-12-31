@@ -110,6 +110,7 @@ func (s *server) heartbeat(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+			s.writer.Lock()
 			s.mu.Lock()
 			v := s.scan(ctx)
 			if s.store == nil || s.store.transaction(nil) == nil {
@@ -117,11 +118,16 @@ func (s *server) heartbeat(ctx context.Context) {
 				s.measure(v, time.Now().Unix())
 			}
 			s.mu.Unlock()
+			s.writer.Unlock()
 		}
 	}
 }
 func (a agent) alive(ctx context.Context) bool {
-	if _, remote := a.http.Transport.(endpoint); !remote {
+	tr := a.http.Transport
+	if wrapped, ok := tr.(epochTransport); ok {
+		tr = wrapped.base
+	}
+	if _, remote := tr.(endpoint); !remote {
 		return true
 	}
 	var v struct {

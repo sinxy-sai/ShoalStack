@@ -17,6 +17,8 @@ import (
 )
 
 type server struct {
+	writer    sync.Mutex
+	cancels   map[string]context.CancelFunc
 	services  []*service
 	telemetry telemetry
 	store     *store
@@ -153,7 +155,7 @@ func (s *server) launchID(ctx context.Context, v inventory, c launchRequest, id 
 	delete(s.cache.recent, dest)
 	s.cache.mu.Unlock()
 	defer s.scan(ctx)
-	if err := a.call(ctx, "POST", "domains", m, &out); err != nil {
+	if err := s.remoteCall(ctx, a, "POST", "domains", m, &out); err != nil {
 		var refused rejected
 		if errors.As(err, &refused) {
 			s.release(m.ID)
@@ -161,7 +163,7 @@ func (s *server) launchID(ctx context.Context, v inventory, c launchRequest, id 
 		return out, err
 	}
 	s.confirm(m.ID)
-	if err := a.call(ctx, "POST", "domains/"+m.ID+"/start", nil, &out); err != nil {
+	if err := s.remoteCall(ctx, a, "POST", "domains/"+m.ID+"/start", nil, &out); err != nil {
 		var refusal rejected
 		if !errors.As(err, &refusal) {
 			return out, fmt.Errorf("start unconfirmed, inspect %s on %s: %w", m.ID, dest, err)
@@ -181,6 +183,9 @@ func (s *server) launchID(ctx context.Context, v inventory, c launchRequest, id 
 
 func (s *server) routes() http.Handler {
 	m := http.NewServeMux()
+	for _, pattern := range []string{"GET /api/v1/tasks", "GET /api/v1/tasks/{task}", "DELETE /api/v1/tasks/{task}"} {
+		m.HandleFunc(pattern, s.handle)
+	}
 	for _, pattern := range []string{"GET /api/v1/stacks", "POST /api/v1/stacks", "DELETE /api/v1/stacks/{tenant}/{stack}", "GET /api/v1/billing", "PUT /api/v1/rates"} {
 		m.HandleFunc(pattern, s.handle)
 	}
@@ -203,10 +208,17 @@ func (s *server) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Never hold locks while receiving a request or writing to a slow client.
+	if strings.HasPrefix(r.URL.Path, "/api/v1/tasks") || r.Method == "POST" && r.Header.Get("Prefer") == "respond-async" {
+		s.taskHTTP(w, r, body)
+		return
+	}
 	readOnly := r.Method == "GET"
 	if readOnly {
 		s.mu.RLock()
 	} else {
+		s.writer.Lock()
+		defer s.writer.Unlock()
+		r = r.WithContext(context.WithValue(r.Context(), writerHeld{}, true))
 		s.mu.Lock()
 	}
 	var res any
@@ -402,7 +414,7 @@ func (s *server) dispatch(r *http.Request, b []byte) (any, int, error) {
 		s.invalidate()
 		defer s.scan(ctx)
 	}
-	if err := s.agents[d.Host].call(ctx, r.Method, path, in, &res); err != nil {
+	if err := s.remoteCall(ctx, s.agents[d.Host], r.Method, path, in, &res); err != nil {
 		return nil, 409, err
 	}
 	if action == "delete" {

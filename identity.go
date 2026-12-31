@@ -33,6 +33,7 @@ type event struct {
 	At      int64  `json:"at"`
 }
 type registry struct {
+	Tasks     []taskRecord
 	SampleAt  int64
 	Bills     []statement
 	Rates     prices
