@@ -8,6 +8,8 @@ type Volume = {
   host: string;
   diskMiB: number;
   attachedTo?: string;
+  snapshot?: boolean;
+  movingTo?: string;
 };
 const x86 = (name: string) => /\.(x86|iso|raw|qcow2)$/.test(name);
 type Flavor = { cpus: number; name: string; memoryMiB: number; diskMiB: number };
@@ -50,6 +52,7 @@ type Overview = {
     project: string;
     month: string;
     coveredSeconds: number;
+    unmeteredSeconds: number;
     vcpuSeconds: number;
     memoryMiBSeconds: number;
     diskMiBSeconds: number;
@@ -81,6 +84,14 @@ const states: Record<string, string> = {
   stopped: "已关机",
   error: "异常",
   offline: "离线",
+  unknown: "状态未知",
+  queued: "排队中",
+  done: "已完成",
+  failed: "失败",
+  cancelled: "已取消",
+  cancelling: "正在取消",
+  inspect: "需核对",
+  interrupted: "已中断",
   online: "在线",
 };
 const actions: Record<string, string> = {
@@ -126,7 +137,13 @@ const pages: Record<string, string> = {
   network: "虚拟网络",
   addresses: "弹性 IP",
   groups: "安全组",
+  subnets: "子网",
+  services: "负载均衡",
   host: "计算节点",
+  monitoring: "监控告警",
+  users: "用户与权限",
+  audit: "审计日志",
+  tasks: "任务",
   project: "项目与配额",
   billing: "用量账单",
   history: "操作记录",
@@ -161,17 +178,27 @@ function toast(t: string) {
 }
 function logout() {
   token = "";
+  page = "instances";
+  viewRequest++;
   epoch++;
   sessionStorage.removeItem("shoal.token");
   modal.close();
   $("login").hidden = false;
   $("shell").hidden = true;
 }
-async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+async function api<T>(path: string, method = "GET", body?: unknown, asyncTask = false): Promise<T> {
   const auth = token;
   const res = await fetch("/api/v1/" + path, {
     method,
     headers: {
+      ...(asyncTask
+        ? {
+            Prefer: "respond-async",
+            "Idempotency-Key": Array.from(crypto.getRandomValues(new Uint8Array(16)), (v) =>
+              v.toString(16).padStart(2, "0"),
+            ).join(""),
+          }
+        : {}),
       Authorization: "Bearer " + auth,
       "Content-Type": body instanceof File ? "application/octet-stream" : "application/json",
     },
@@ -217,7 +244,7 @@ async function refresh() {
     images = Array.from(new Set(data.hosts.flatMap((h) => h.images ?? []))).sort();
     $("sync").textContent = "更新于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
     $("alert").hidden = data.hosts.every((h) => h.online);
-    $("alert").textContent = "部分节点离线，仅展示在线资源。已知的离线资源仍计入配额，清单不全时暂停创建。";
+    $("alert").textContent = "部分节点离线，离线资源显示上次已知信息，当前状态未知，清单不全时暂停创建。";
     draw();
   } catch (e) {
     if (!token || !$("login").hidden) $("loginError").textContent = (e as Error).message;
@@ -237,7 +264,7 @@ function volumes() {
 function draw() {
   const nav = Object.entries(pages)
     .map(([key, title]) => {
-      if (!data.admin && key === "host") return "";
+      if (!data.admin && adminViews.includes(key)) return "";
       const group =
         key === "instances"
           ? "计算资源"
@@ -258,22 +285,26 @@ function draw() {
   $("title").textContent = pages[page]!;
   $("crumb").textContent = pages[page]!;
   $("primary").innerHTML =
-    page === "stacks"
-      ? button("newStack", "部署资源栈", "", "primary", "plus")
-      : page === "instances"
-        ? button("new", "创建实例", "", "primary", "plus")
-        : page === "addresses"
-          ? button("allocate", "分配弹性 IP", "", "primary", "plus")
-          : page === "groups"
-            ? button("newGroup", "创建安全组", "", "primary", "plus")
-            : page === "disk"
-              ? button("newVolume", "创建云硬盘", "", "primary", "plus")
-              : page === "project" && data.admin
-                ? button("add", "创建项目", "", "primary", "plus")
-                : page === "image" && data.admin
-                  ? button("newFlavor", "新增规格", "", "link") +
-                    button("upload", "导入镜像", "", "primary", "plus")
-                  : "";
+    page === "subnets"
+      ? button("newSubnet", "创建子网", "", "primary", "plus")
+      : page === "users" && data.admin
+        ? button("newUser", "添加用户", "", "primary", "plus")
+        : page === "stacks"
+          ? button("newStack", "部署资源栈", "", "primary", "plus")
+          : page === "instances"
+            ? button("new", "创建实例", "", "primary", "plus")
+            : page === "addresses"
+              ? button("allocate", "分配弹性 IP", "", "primary", "plus")
+              : page === "groups"
+                ? button("newGroup", "创建安全组", "", "primary", "plus")
+                : page === "disk"
+                  ? button("newVolume", "创建云硬盘", "", "primary", "plus")
+                  : page === "project" && data.admin
+                    ? button("add", "创建项目", "", "primary", "plus")
+                    : page === "image" && data.admin
+                      ? button("newFlavor", "新增规格", "", "link") +
+                        button("upload", "导入镜像", "", "primary", "plus")
+                      : "";
   const p = data.projects.find((p) => p.name === project)!;
   const sum = (f: (d: VM) => number) => items.reduce((s, d) => s + f(d), 0);
   $("stats").hidden = page !== "instances";
@@ -319,13 +350,154 @@ function segment(d: VM) {
 function groups() {
   return data.securityGroups.filter((g) => g.project === project);
 }
+type Job = { id: string; path: string; state: string; updated: number; status?: number; resource?: string };
+const operational = ["subnets", "users", "monitoring", "tasks", "services", "audit"];
+const adminViews = ["host", "users", "monitoring", "audit"];
+let viewRequest = 0;
+async function renderOps(view: string, rev: number) {
+  const live = () => rev === viewRequest && page === view && token !== "";
+  const scoped = (v: { project: string }) => v.project === project;
+  try {
+    if (view === "tasks") {
+      const list = await api<Job[]>("tasks");
+      if (live())
+        table(
+          data.admin ? "全局任务" : "我的任务",
+          ["任务编号", "请求", "状态", "更新时间", "结果", "操作"],
+          list
+            .reverse()
+            .map((t) => [
+              esc(t.id),
+              esc(t.path.replace("/api/v1/", "")),
+              status(t.state),
+              dates(t.updated),
+              esc(t.resource || t.status || "—"),
+              ["queued", "running"].includes(t.state)
+                ? button("cancelJob", "取消", t.id, "link danger")
+                : "—",
+            ]),
+        );
+    } else if (view === "subnets") {
+      const list = await api<{
+        subnets:
+          | { name: string; project: string; vpc: string; cidr: string; gateway?: string; dns?: string }[]
+          | null;
+        leases: { project: string; network: string; ip: string; pendingHost?: string }[] | null;
+      }>("subnets");
+      if (live())
+        table(
+          "子网与固定地址",
+          ["名称", "VPC", "网段", "网关 / DNS", "租约", "操作"],
+          (list.subnets ?? []).filter(scoped).map((n) => [
+            esc(n.name),
+            esc(n.vpc),
+            esc(n.cidr),
+            esc((n.gateway || "—") + " / " + (n.dns || "—")),
+            (list.leases ?? [])
+              .filter((l) => scoped(l) && l.network === n.name)
+              .map((l) => esc(l.ip) + (l.pendingHost ? " (待确认)" : ""))
+              .join("<br>") || "—",
+            button("dropSubnet", "删除", n.name, "link danger"),
+          ]),
+        );
+    } else if (view === "users") {
+      const list = await api<{ project: string; name: string; role: string; expires: number }[]>("users");
+      if (live())
+        table(
+          "项目用户",
+          ["用户", "角色", "有效期至", "操作"],
+          list
+            .filter(scoped)
+            .map((u) => [
+              esc(u.name),
+              pill(u.role),
+              dates(u.expires),
+              button("dropUser", "撤销", u.name, "link danger"),
+            ]),
+        );
+    } else if (view === "services") {
+      const list =
+        await api<{ project: string; name: string; healthy: number; active: number; capacity: number }[]>(
+          "services",
+        );
+      if (live())
+        table(
+          "服务后端",
+          ["服务", "健康", "总数", "活跃连接"],
+          list
+            .filter(scoped)
+            .map((s) => [esc(s.name), String(s.healthy), String(s.capacity), String(s.active)]),
+          "当前项目没有配置服务",
+        );
+    } else {
+      const list = await api<{
+        samples:
+          | {
+              at: number;
+              host: string;
+              online: boolean;
+              guests: number;
+              usedMiB: number;
+              usedDiskMiB: number;
+            }[]
+          | null;
+        alerts: string[] | null;
+        audit: { at: number; user: string; scope: string; action: string; status: number }[] | null;
+      }>("monitoring");
+      if (!live()) return;
+      if (view === "audit") {
+        table(
+          "全局审计 · 最近 500 条",
+          ["时间", "身份", "项目", "请求", "状态码"],
+          (list.audit ?? [])
+            .reverse()
+            .map((a) => [dates(a.at), esc(a.user), esc(a.scope || "—"), esc(a.action), String(a.status)]),
+        );
+      } else {
+        const recent = new Map((list.samples ?? []).map((x) => [x.host, x]));
+        table(
+          "节点最近采样",
+          ["节点", "状态", "实例", "内存 MiB", "磁盘 MiB", "采样时间"],
+          [...recent.values()].map((x) => [
+            esc(x.host),
+            status(x.online ? "online" : "offline"),
+            String(x.guests),
+            String(x.usedMiB),
+            String(x.usedDiskMiB),
+            dates(x.at),
+          ]),
+          "等待首次采样",
+        );
+        if (list.alerts?.length)
+          $("content").insertAdjacentHTML(
+            "afterbegin",
+            '<p class="hint error" role="alert">' + list.alerts.map(esc).join("<br>") + "</p>",
+          );
+      }
+    }
+  } catch (e) {
+    if (live()) table(pages[view]!, [], [], (e as Error).message);
+  }
+}
+async function enqueue(path: string, body?: unknown) {
+  const t = await api<Job>(path, "POST", body, true);
+  modal.close();
+  go("tasks");
+  toast("已提交任务 " + t.id);
+}
+
 function renderTable() {
   if (!data) return;
   $("content").classList.toggle("machines", page === "instances");
   $("content").classList.toggle(
     "resources",
-    ["groups", "addresses", "disk", "network", "stacks", "billing"].includes(page),
+    [...operational, "groups", "addresses", "disk", "network", "stacks", "billing"].includes(page),
   );
+  const rev = ++viewRequest;
+  if (operational.includes(page)) {
+    void renderOps(page, rev);
+    return;
+  }
   const rows = items.filter(
     (d) =>
       (!filter.value || d.state === filter.value) &&
@@ -361,13 +533,15 @@ function renderTable() {
         [
           ...volumes().map((v) => [
             esc(v.name) + "<code>" + esc(v.id) + "</code>",
-            "独立卷",
+            v.snapshot ? "只读快照" : v.movingTo ? "交接中" : "独立卷",
             v.diskMiB + " MiB",
             esc(v.host),
             esc(items.find((d) => d.id === v.attachedTo)?.name ?? "未挂载"),
             v.attachedTo
               ? button("detach", "卸载", v.id, "link")
-              : button("attach", "挂载", v.id, "link") + button("dropVolume", "删除", v.id, "link danger"),
+              : (v.snapshot || v.movingTo ? "" : button("attach", "挂载", v.id, "link")) +
+                button("diskOps", "管理", v.id, "link") +
+                (v.movingTo ? "" : button("dropVolume", "删除", v.id, "link danger")),
           ]),
           ...items.map((d) => [
             esc(d.name) + "-root",
@@ -511,12 +685,16 @@ function renderTable() {
           .map((st) => [
             esc(st.name),
             esc(
-              ({ ready: "完成", partial: "部分完成", creating: "部署中" } as Record<string, string>)[
-                st.state
-              ] ?? st.state,
+              (
+                { ready: "完成", degraded: "成员缺失", partial: "部分完成", creating: "部署中" } as Record<
+                  string,
+                  string
+                >
+              )[st.state] ?? st.state,
             ),
             st.members.map((id) => esc(items.find((vm) => vm.id === id)?.name ?? id)).join(" · "),
-            button("removeStack", "删除资源栈", st.name, "danger link"),
+            button("retryStack", "补建 / 追加", st.name, "link") +
+              button("removeStack", "删除资源栈", st.name, "danger link"),
           ]),
         "当前项目尚未部署资源栈",
       );
@@ -524,13 +702,14 @@ function renderTable() {
     case "billing":
       table(
         "月度估算 · UTC",
-        ["月份", "采样小时", "vCPU 小时", "内存 GiB 时", "磁盘 GiB 时", "估算费用"],
+        ["月份", "采样小时", "未计量秒数", "vCPU 小时", "内存 GiB 时", "磁盘 GiB 时", "估算费用"],
         data.statements
           .filter((x) => x.project === project)
           .reverse()
           .map((x) => [
             esc(x.month),
             (x.coveredSeconds / 3600).toFixed(3),
+            String(x.unmeteredSeconds ?? 0),
             (x.vcpuSeconds / 3600).toFixed(3),
             (x.memoryMiBSeconds / 3686400).toFixed(3),
             (x.diskMiBSeconds / 3686400).toFixed(3),
@@ -671,6 +850,7 @@ function terminal(d: VM) {
 }
 function go(p: string) {
   page = p;
+  if (operational.includes(page)) table(pages[page]!, [], [], "正在加载…");
   search.value = "";
   filter.value = "";
   $("shell").classList.remove("open");
@@ -706,6 +886,7 @@ async function act(op: string, id: string) {
   if (warnings[op] && !confirm(`确认${actions[op]}「${isProject ? id : d?.name}」？${warnings[op]}`)) return;
   const del = op === "delete" || op === "remove";
   const path = (isProject ? "projects/" : "instances/") + id + (del ? "" : "/" + op);
+  if (["backup", "snapshot"].includes(op)) return enqueue(path);
   const result = await api<{ token?: string }>(path, del ? "DELETE" : "POST");
   modal.close();
   if (result.token) keyDialog(result.token);
@@ -754,6 +935,105 @@ document.addEventListener("click", (e) => {
       break;
     case "neighbor":
       if (d) createInstance("", d);
+      break;
+    case "newUser":
+      show(
+        "添加项目用户",
+        form(
+          "userForm",
+          field("用户名", "name") +
+            '<label>角色<select name="role">' +
+            options(["viewer", "compute", "operator"]) +
+            "</select></label>" +
+            field("有效天数（1 至 90）", "days", "1", "number"),
+          "生成令牌",
+        ),
+      );
+      break;
+    case "newSubnet":
+      show(
+        "创建子网",
+        form(
+          "subnetForm",
+          field("名称", "name") +
+            field("VPC", "vpc", "default") +
+            '<label>私有网段<input name="cidr" placeholder="10.20.0.0/24" required></label><label>网关（可选，用首个主机地址）<input name="gateway"></label><label>DNS（可选）<input name="dns"></label>',
+          "创建",
+        ),
+      );
+      break;
+    case "cancelJob":
+    case "dropSubnet":
+    case "dropUser": {
+      const [path, msg] =
+        op === "cancelJob"
+          ? ["tasks/", "取消任务？已执行的操作仍需核对。"]
+          : op === "dropUser"
+            ? ["users/", "撤销用户的令牌？"]
+            : ["subnets/" + project + "/", "删除子网？"];
+      if (confirm(msg + " " + id))
+        void safely(async () => {
+          await api(path + id, "DELETE");
+          await refresh();
+        });
+      break;
+    }
+    case "diskOps": {
+      const v = volumes().find((x) => x.id === id);
+      if (!v) break;
+      const acts = v.movingTo
+        ? ["cancel-move"]
+        : v.snapshot
+          ? ["clone"]
+          : ["grow", "clone", "snapshot", "move"];
+      const names: Record<string, string> = {
+        grow: "扩容",
+        clone: "克隆",
+        snapshot: "只读快照",
+        move: "交接到共享池节点",
+        "cancel-move": "取消交接",
+      };
+      show(
+        v.name + " · 卷管理",
+        form(
+          "diskOpsForm",
+          '<input type="hidden" name="id" value="' +
+            esc(id) +
+            '"><label>操作<select id="diskAction" name="action">' +
+            acts.map((a) => '<option value="' + a + '">' + names[a] + "</option>").join("") +
+            '</select></label><div id="argument"></div>',
+          "确认执行",
+        ),
+      );
+      const choice = $<HTMLSelectElement>("diskAction");
+      const change = () => {
+        $("argument").innerHTML =
+          choice.value === "grow"
+            ? field("新容量（MiB）", "diskMiB", String(v.diskMiB + 1), "number") +
+              "<small>扩容后还需在客机中扩展文件系统。</small>"
+            : choice.value === "move"
+              ? '<label>同一共享池的目标节点<select name="target" required>' +
+                options(data.hosts.filter((h) => h.online && h.name !== v.host).map((h) => h.name)) +
+                "</select></label>"
+              : choice.value === "cancel-move"
+                ? "请先核实卷仍在源节点。"
+                : field("新卷名称", "name");
+      };
+      choice.onchange = change;
+      change();
+      break;
+    }
+    case "retryStack":
+      show(
+        "补建缺失成员或追加实例",
+        form(
+          "retryStackForm",
+          '<input type="hidden" name="name" value="' +
+            esc(id) +
+            '"><label>原始节点模板 · JSON<textarea required rows="9" name="nodes"></textarea></label><small>保留已有成员，仅允许在原模板末尾追加。</small>',
+          "提交模板",
+        ),
+      );
       break;
     case "newStack":
       show(
@@ -1031,6 +1311,38 @@ document.addEventListener("submit", (e) => {
         await api("instances/" + b.vm + "/associate", "POST", { ip: b.ip, group: b.group });
         modal.close();
         break;
+      case "diskOpsForm": {
+        const { id, action, ...arg } = b;
+        await api(
+          "volumes/" + id + "/" + action,
+          "POST",
+          arg.diskMiB ? { diskMiB: Number(arg.diskMiB) } : arg,
+        );
+        modal.close();
+        break;
+      }
+      case "userForm": {
+        const result = await api<{ token: string }>("users", "POST", {
+          project,
+          name: b.name,
+          role: b.role,
+          expires: Math.floor(Date.now() / 1000) + Number(b.days) * 86400,
+        });
+        keyDialog(result.token);
+        break;
+      }
+      case "subnetForm":
+        await api("subnets", "POST", { project, ...b });
+        modal.close();
+        break;
+      case "retryStackForm":
+        await api("stacks/" + project + "/" + b.name, "PUT", {
+          project,
+          name: b.name,
+          nodes: JSON.parse(b.nodes!),
+        });
+        modal.close();
+        break;
       case "stackForm":
         await api("stacks", "POST", { project, name: b.name, nodes: JSON.parse(b.nodes!) });
         modal.close();
@@ -1051,22 +1363,16 @@ document.addEventListener("submit", (e) => {
         modal.close();
         break;
       case "moveForm":
-        await api("instances/" + b.vm + "/migrate", "POST", { host: b.host });
-        modal.close();
-        toast("已迁移至 " + b.host);
+        await enqueue("instances/" + b.vm + "/migrate", { host: b.host });
         break;
       case "instanceForm":
         const { sshKey, userData, uefi, ...common } = b;
-        await api("instances", "POST", {
+        await enqueue("instances", {
           project,
           ...common,
           ...(x86(b.image!) ? { sshKey: sshKey?.trim(), userData, uefi: uefi === "yes" } : {}),
         });
-        modal.close();
-        page = "instances";
-        filter.value = "";
-        search.value = "";
-        toast("实例已创建");
+
         break;
       case "serial":
         await api(`instances/${consoleID}/console`, "POST", { text: b.text + "\r" });
