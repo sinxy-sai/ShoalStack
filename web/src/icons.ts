@@ -1,4 +1,10 @@
 const paths: Record<string, string> = {
+  subnets: "M2 5h20v5H2zM6 10v5h12v-5M12 15v5m-4 0h8",
+  services: "M12 3v17M5 6h14M5 6l-3 7h6L5 6m14 0-3 7h6l-3-7M8 20h8",
+  monitoring: "M2 12h5l3-8 4 16 3-8h5",
+  users: "M2 19a7 7 0 0 1 14 0M9 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8m8 1a4 4 0 0 1 0 7m1 1q4 1 4 6",
+  audit: "M12 20H4V3h14v6M7 7h8m-8 4h4M19 18l3 3m-1-6a4 4 0 1 1-8 0 4 4 0 0 1 8 0",
+  tasks: "M3 6l2 2 3-4M3 13l2 2 3-4M3 20l2 2 3-4M12 6h9m-9 7h9m-9 7h9",
   instances: "M3 3h18v7H3z M3 14h18v7H3z M6 6.5h1m-1 11h1M15 6.5h3m-3 11h3",
   image: "M3 4h18v16H3z M3 17l5-5 4 4 4-6 5 6 M9 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0",
   disk: "M3 6C3 1 21 1 21 6S3 11 3 6M3 6v12c0 5 18 5 18 0V6M3 12c0 5 18 5 18 0",
