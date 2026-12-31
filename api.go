@@ -17,13 +17,14 @@ import (
 )
 
 type server struct {
-	writer    sync.Mutex
-	cancels   map[string]context.CancelFunc
-	services  []*service
-	telemetry telemetry
-	store     *store
-	cache     nodeCache
-	pool      []string
+	federation *federation
+	writer     sync.Mutex
+	cancels    map[string]context.CancelFunc
+	services   []*service
+	telemetry  telemetry
+	store      *store
+	cache      nodeCache
+	pool       []string
 	// Serialize mutating calls across the quota check and host reservation.
 	mu         sync.RWMutex
 	agents     map[string]agent
@@ -197,7 +198,7 @@ func (s *server) routes() http.Handler {
 		"POST /api/v1/instances/{id}/{action}", "DELETE /api/v1/instances/{id}"} {
 		m.HandleFunc(path, s.handle)
 	}
-	return s.instrument(m)
+	return s.federationMiddleware(s.instrument(m))
 }
 func (s *server) handle(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
@@ -245,7 +246,7 @@ func decode(b []byte, dst any) bool {
 	return d.Decode(dst) == nil && d.Decode(&struct{}{}) == io.EOF
 }
 func (s *server) dispatch(r *http.Request, b []byte) (any, int, error) {
-	who, ok := s.identity(r.Header.Get("Authorization"))
+	who, ok := s.requestUser(r)
 	scope := who.Project
 	if !ok {
 		return nil, 401, errors.New("invalid access token")

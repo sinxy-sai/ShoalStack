@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"embed"
 	"errors"
 	"flag"
@@ -85,7 +86,19 @@ func run() error {
 	endpoint := flag.String("etcd", "", "etcd v3 gateway URL")
 	namespace := flag.String("cluster", "default", "isolated registry name")
 	services := flag.String("services", "", "operator load balancer policy JSON")
+	external := flag.String("federation", "", "OAuth introspection and project grants JSON")
+	cert := flag.String("tls-cert", "", "HTTPS certificate chain")
+	key := flag.String("tls-key", "", "HTTPS private key")
 	flag.Parse()
+	if (*cert == "") != (*key == "") {
+		return errors.New("require TLS certificate and key together")
+	}
+	if *external != "" {
+		var err error
+		if s.federation, err = loadFederation(*external); err != nil {
+			return err
+		}
+	}
 	if *remote != "" {
 		if err := s.register(*remote); err != nil {
 			return err
@@ -156,7 +169,13 @@ func run() error {
 		close(done)
 	}()
 	log.Printf("ShoalStack on %s | administrator key file: %s", *addr, filepath.Join(s.dir, "admin.token"))
-	if err = httpd.ListenAndServe(); err != http.ErrServerClosed {
+	if *cert != "" {
+		httpd.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		err = httpd.ListenAndServeTLS(*cert, *key)
+	} else {
+		err = httpd.ListenAndServe()
+	}
+	if err != http.ErrServerClosed {
 		return err
 	}
 	<-done

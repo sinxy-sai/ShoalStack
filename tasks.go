@@ -59,11 +59,11 @@ func (s *server) taskRoute(r *http.Request, b []byte) (any, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	auth := r.Header.Get("Authorization")
-	who, ok := s.identity(auth)
+	who, ok := s.requestUser(r)
 	if !ok {
 		return nil, 401, errors.New("invalid access token")
 	}
-	own := sha256.Sum256([]byte(auth))
+	own := ownerID(who, auth)
 	key := sha256.Sum256([]byte(r.Header.Get("Idempotency-Key")))
 	digest := sha256.Sum256(append([]byte(r.Method+" "+r.URL.Path+"\n"), b...))
 	id := r.PathValue("task")
@@ -142,7 +142,7 @@ func (s *server) taskRoute(r *http.Request, b []byte) (any, int, error) {
 	if s.cancels == nil {
 		s.cancels = map[string]context.CancelFunc{}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 31*time.Minute)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 31*time.Minute)
 	s.cancels[t.ID] = cancel
 	req := r.Clone(ctx)
 	req.Body = http.NoBody
@@ -180,7 +180,7 @@ func (s *server) runTask(r *http.Request, b []byte, id string) {
 		return
 	}
 	r = r.WithContext(context.WithValue(r.Context(), writerHeld{}, true))
-	who, _ := s.identity(r.Header.Get("Authorization"))
+	who, _ := s.requestUser(r)
 	res, status, err := s.dispatch(r, b)
 	t = s.findTask(id)
 	t.Updated = time.Now().Unix()

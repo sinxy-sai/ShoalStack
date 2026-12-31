@@ -247,3 +247,13 @@ GET /api/v1/stacks 查看状态和成员。创建前持久化成员 ID，出错�
 控制器切换后 queued 标为 interrupted，运行中的任务标为 inspect。核对节点清单后再决定是否用新键重试，不会自动重放不确定的操作。最多 512 项，普通终态保留至少 24 小时。长时间创建及实例操作期间仍可查询身份和任务，资源变更继续串行，避免重复预留。
 
 多节点使用 -etcd 与 -fence 可在主机请求中传递首次成功选主事务的修订号。先升级所有 ReefVirt 节点并启用 -require-epoch，再开启此选项。旧节点不会执行任期检查。启动时确认节点均可访问，失联的旧节点仍须运维隔离。
+
+### 联合身份和 HTTPS
+
+控制器可同时传 -tls-cert 和 -tls-key 启用 HTTPS。可选 -federation /private/identity.json 使用 OAuth 2.0 令牌自省。仅显式的 Bearer oidc:ACCESS_TOKEN 发给已配置的 HTTPS 端点。本地管理令牌不会转发。客户端可用 X-Shoal-Project 选择授权项目。授权服务器负责登录、LDAP 联合、SSO 与 MFA，平台核对 active、iss、aud、exp、nbf 和授权映射。启用 requireMFA 时 amr 必须包含 mfa。密钥文件使用服务账号私有权限。
+
+```json
+{"endpoint":"https://id.example.org/introspect","issuer":"https://id.example.org","audience":"cloud","client":"shoal","secretFile":"/private/client-secret","requireMFA":true,"grants":{"user-123":{"research":"compute","audit":"viewer"}}}
+```
+
+配置变更后重启控制器。异步任务使用提交时解析的身份，执行前再次核对过期时间和项目。保留本地管理凭据供应急使用。
