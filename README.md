@@ -291,3 +291,13 @@ GET /api/v1/billing 返回费率变动历史 tariffs 和各月未计量秒数 un
 先停写并释放主锁。用 shoalstack -state /srv/shoal -registry-export /secure/copy 导出，随后用 shoalstack -state /srv/fresh -registry-import /secure/copy 导入。两边都可以独立加上 -etcd 和 -cluster。导出文件和目标注册表必须不存在。文件包含项目令牌哈希和计费记录，需加密保管，另存 admin.token、证书、外部配置、节点数据、镜像与审计日志。校验和用于发现损坏，导入仅使用可信备份。回滚时恢复到空目录或新命名空间并完成节点对账后再放行。
 
 -etcd 支持同一个集群的多个网关，以逗号分隔。连接建立失败会换入口，结果不明的写操作不自动重发。超过 384 KiB 的注册表按 384 KiB 分块，交替写入两组键，最后在主租约保护下切换带 SHA-256 的清单，总上限 32 MiB。旧版本不能读取该清单。升级前请导出并统一控制器版本，按 etcd 规范配置压缩与快照。仍按整份状态保存，需监测写入放大。
+
+### 独立入口
+
+用 shoalstack -edge /etc/shoal/edge.json 在单独进程运行静态转发，无需控制器令牌、状态目录或计算节点权限。可将同一组服务部署在两台入口机，并由外部负载均衡器或主备路由负责对外地址。避免与 -services 重复监听。独立入口不执行自动伸缩。
+
+```json
+[{"name":"web","project":"default","listen":"127.0.0.1:8443","protocol":"http","min":1,"target":10,"healthPath":"/ready","certificate":"/etc/shoal/web.pem","key":"/etc/shoal/web.key","members":[{"id":"vm-a","address":"10.10.0.5:8080"}]}]
+```
+
+可省略证书和私钥以使用明文 HTTP。后端为受信网络的 HTTP，生产中需另行保护后端链路。HTTP 探测仅接受 2xx，不跟随重定向。无 healthPath 或 TCP 模式只探测连接。每五秒探测，停止进程时先停止接收新连接，现有连接最多排空三十秒。入口地址漂移、长连接重连和证书轮换由部署方负责。

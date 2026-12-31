@@ -109,23 +109,6 @@ func (s *service) proxy(c net.Conn) {
 	go func() { io.Copy(out, c); out.(*net.TCPConn).CloseWrite() }()
 	io.Copy(c, out)
 }
-func (s *service) serve(ctx context.Context, l net.Listener) {
-	stop := context.AfterFunc(ctx, func() { l.Close() })
-	defer stop()
-	if s.Protocol == "http" {
-		web := http.Server{Handler: s, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
-		defer web.Close()
-		web.Serve(l)
-		return
-	}
-	for {
-		c, e := l.Accept()
-		if e != nil {
-			return
-		}
-		go s.proxy(c)
-	}
-}
 
 // Use a pre-provisioned pool. Scale down only an idle, explicitly enrolled VM.
 // Remove it from rotation before ACPI shutdown, never force-delete an instance.
@@ -280,7 +263,7 @@ func (s *server) startServices(ctx context.Context, file string) error {
 		listeners = append(listeners, l)
 	}
 	for i, p := range s.services {
-		go p.serve(ctx, listeners[i])
+		go p.listen(ctx, listeners[i])
 	}
 	go func() {
 		t := time.NewTicker(15 * time.Second)
