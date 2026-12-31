@@ -207,3 +207,14 @@ DHCP 服务使用 `-dhcp-fabric /absolute/private/fabric` 接入本地 ReefVirt 
 管理员 GET /api/v1/monitoring 获取最近 2048 条节点采样、当前告警和最近 500 条审计记录。每 15 秒采集运行数、分配的内存/磁盘及实例累计 CPU、网络计数。节点离线、实例错误、资源分配达到 90% 会触发告警，解除时记录恢复事件。API 变更、失败及串口访问记录操作者、范围、路径和响应码，不记录请求正文、查询参数或凭据头。
 
 本地 metrics.ndjson、alerts.ndjson、audit.ndjson 各保留当前 16 MiB 和上一个轮转文件。进程重启后内存窗口重新积累。跨机检索和通知可由日志采集器读取各控制器日志。
+
+## HTTP / TCP 负载均衡与弹性伸缩
+
+管理员通过 `-services /etc/shoal/services.json` 配置专用实例池。例如以下两台实例已预先创建，并有固定地址和端口。
+
+```json
+[{"name":"app","project":"default","listen":"127.0.0.1:9000","protocol":"http","min":1,"target":20,
+"members":[{"id":"vm-a","address":"192.168.8.2:80"},{"id":"vm-b","address":"192.168.8.3:80"}]}]
+```
+
+协议支持 http 或 tcp。每 15 秒检查运行状态及 TCP 连通性，轮询健康后端。并发请求数或连接数达到运行台数乘 target 时启动一台已关机成员。连续四次低负载且高于 min 时摘除空闲 x86 成员并请求正常关机，操作冷却一分钟。仅管理明确登记的专用成员，不自动创建、删除或强制中断实例。ACPI 无响应时检查客机并人工完成关机。GET /api/v1/services 查看当前健康数和并发数。入口 TLS 由上游网关负责。
