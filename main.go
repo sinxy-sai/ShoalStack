@@ -103,7 +103,7 @@ func run() error {
 	if err = s.load(); err != nil {
 		return err
 	}
-	httpd := http.Server{Addr: *addr, Handler: s.handler(), ReadTimeout: 10 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second}
+	httpd := http.Server{Addr: *addr, Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Minute, WriteTimeout: 31 * time.Minute, IdleTimeout: 60 * time.Second}
 	done := make(chan struct{})
 	go func() {
 		<-ctx.Done()

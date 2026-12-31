@@ -157,3 +157,9 @@ SHOAL_TWO_NODES=1 SHOAL_FLOATING_IPS=127.0.0.2,127.0.0.3 \
 - POST /api/v1/instances/{id}/associate 接受 `{"ip":"127.0.0.2","group":"web"}`。POST /api/v1/instances/{id}/disassociate 解绑。
 
 安全组仅过滤弹性 IP 的 TCP/UDP 新入站端口，空规则默认拒绝。每组最多 16 条，宿主端口从 1024 开始。规则允许所有能到达该地址的来源。更改规则时可新建组，解绑再绑定。未实现公网路由宣告、来源网段过滤、项目内网防火墙或出站策略。请只使用授权给平台的地址和端口，并以宿主防火墙限制来源。
+
+## 云镜像与规格
+
+更新 ReefVirt 及 MinnowVM 后，管理员可在镜像页上传有版本号的可信独立磁盘（例如 ubuntu-2404-v1.qcow2、.raw）或 .iso，单文件上限 64 GiB。同名文件不会覆盖，在目标节点逐一上传并比对返回的 SHA-256。内核文件上限仍为 64 MiB。安装完成后停机 POST /api/v1/instances/{id}/eject。
+
+在镜像页新增规格，或由管理员 POST /api/v1/flavors 提交 `{"name":"standard.x86","cpus":4,"memoryMiB":8192,"diskMiB":102400}`。GET 同路径查看，DELETE /api/v1/flavors/standard.x86 删除自定义规格，不改变已创建实例。请相应提高项目及节点容量。
