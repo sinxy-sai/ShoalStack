@@ -7,6 +7,8 @@ const paths: Record<string, string> = {
   network: "M9 2h6v6H9zM2 16h6v6H2zM16 16h6v6h-6zM12 8v4M5 16v-4h14v4",
   host: "M5 3h14v18H5z M8 7h8m-8 4h8m-8 6h1",
   project: "M2 6h7l2 2h11v12H2z M2 6V4h7l2 2h9v2",
+  stacks: "M12 2 2 7l10 5 10-5z M2 12l10 5 10-5M2 17l10 5 10-5",
+  billing: "M4 3h16v18l-4-2-4 2-4-2-4 2z M8 8h8M8 12h8M8 16h4",
   history: "M3 12a9 9 0 1 0 3-7L3 8m0-5v5h5m4-1v6l3 2",
   plus: "M12 4v16M4 12h16",
   close: "M5 5l14 14M5 19L19 5",

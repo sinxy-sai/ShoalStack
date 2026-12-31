@@ -45,6 +45,16 @@ type Host = {
   usedDiskMiB: number;
 };
 type Overview = {
+  stacks: { project: string; name: string; state: string; members: string[] }[];
+  statements: {
+    project: string;
+    month: string;
+    coveredSeconds: number;
+    vcpuSeconds: number;
+    memoryMiBSeconds: number;
+    diskMiBSeconds: number;
+    costMicro: number;
+  }[];
   securityGroups: Group[];
   floatingIPs: { ip: string; project: string }[];
   volumes: Volume[];
@@ -89,6 +99,11 @@ const actions: Record<string, string> = {
   "volume-delete": "删除硬盘",
   start: "启动",
   shutdown: "正常关机",
+  backup: "导出备份",
+  "stack-create": "编排创建",
+  "stack-delete": "编排删除",
+  "volume-hot-attach": "在线挂载",
+  "volume-hot-detach": "在线卸载",
   eject: "弹出光盘",
   stop: "强制关机",
   pause: "暂停",
@@ -106,12 +121,14 @@ const actions: Record<string, string> = {
 const pages: Record<string, string> = {
   instances: "云主机",
   image: "镜像",
+  stacks: "资源栈",
   disk: "云硬盘",
   network: "虚拟网络",
   addresses: "弹性 IP",
   groups: "安全组",
   host: "计算节点",
   project: "项目与配额",
+  billing: "用量账单",
   history: "操作记录",
 };
 const select = $<HTMLSelectElement>("project");
@@ -159,7 +176,15 @@ async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> 
       "Content-Type": body instanceof File ? "application/octet-stream" : "application/json",
     },
     body: body instanceof File ? body : body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(55000),
+    signal: AbortSignal.timeout(
+      body instanceof File ||
+        path === "instances" ||
+        path === "stacks" ||
+        path.endsWith("/snapshot") ||
+        path.endsWith("/backup")
+        ? 1800000
+        : 55000,
+    ),
   });
   if (res.status === 401 && token === auth) {
     logout();
@@ -233,20 +258,22 @@ function draw() {
   $("title").textContent = pages[page]!;
   $("crumb").textContent = pages[page]!;
   $("primary").innerHTML =
-    page === "instances"
-      ? button("new", "创建实例", "", "primary", "plus")
-      : page === "addresses"
-        ? button("allocate", "分配弹性 IP", "", "primary", "plus")
-        : page === "groups"
-          ? button("newGroup", "创建安全组", "", "primary", "plus")
-          : page === "disk"
-            ? button("newVolume", "创建云硬盘", "", "primary", "plus")
-            : page === "project" && data.admin
-              ? button("add", "创建项目", "", "primary", "plus")
-              : page === "image" && data.admin
-                ? button("newFlavor", "新增规格", "", "link") +
-                  button("upload", "导入镜像", "", "primary", "plus")
-                : "";
+    page === "stacks"
+      ? button("newStack", "部署资源栈", "", "primary", "plus")
+      : page === "instances"
+        ? button("new", "创建实例", "", "primary", "plus")
+        : page === "addresses"
+          ? button("allocate", "分配弹性 IP", "", "primary", "plus")
+          : page === "groups"
+            ? button("newGroup", "创建安全组", "", "primary", "plus")
+            : page === "disk"
+              ? button("newVolume", "创建云硬盘", "", "primary", "plus")
+              : page === "project" && data.admin
+                ? button("add", "创建项目", "", "primary", "plus")
+                : page === "image" && data.admin
+                  ? button("newFlavor", "新增规格", "", "link") +
+                    button("upload", "导入镜像", "", "primary", "plus")
+                  : "";
   const p = data.projects.find((p) => p.name === project)!;
   const sum = (f: (d: VM) => number) => items.reduce((s, d) => s + f(d), 0);
   $("stats").hidden = page !== "instances";
@@ -295,7 +322,10 @@ function groups() {
 function renderTable() {
   if (!data) return;
   $("content").classList.toggle("machines", page === "instances");
-  $("content").classList.toggle("resources", ["groups", "addresses", "disk", "network"].includes(page));
+  $("content").classList.toggle(
+    "resources",
+    ["groups", "addresses", "disk", "network", "stacks", "billing"].includes(page),
+  );
   const rows = items.filter(
     (d) =>
       (!filter.value || d.state === filter.value) &&
@@ -348,7 +378,7 @@ function renderTable() {
             button("details", "管理", d.id, "link"),
           ]),
         ],
-        "可创建独立卷并挂载到同节点的关机实例",
+        "可创建独立卷并挂载到同节点实例",
       );
       break;
     case "image":
@@ -472,6 +502,43 @@ function renderTable() {
         ]),
       );
       break;
+    case "stacks":
+      table(
+        "部署记录",
+        ["资源栈", "部署状态", "成员", "操作"],
+        data.stacks
+          .filter((st) => st.project === project)
+          .map((st) => [
+            esc(st.name),
+            esc(
+              ({ ready: "完成", partial: "部分完成", creating: "部署中" } as Record<string, string>)[
+                st.state
+              ] ?? st.state,
+            ),
+            st.members.map((id) => esc(items.find((vm) => vm.id === id)?.name ?? id)).join(" · "),
+            button("removeStack", "删除资源栈", st.name, "danger link"),
+          ]),
+        "当前项目尚未部署资源栈",
+      );
+      break;
+    case "billing":
+      table(
+        "月度估算 · UTC",
+        ["月份", "采样小时", "vCPU 小时", "内存 GiB 时", "磁盘 GiB 时", "估算费用"],
+        data.statements
+          .filter((x) => x.project === project)
+          .reverse()
+          .map((x) => [
+            esc(x.month),
+            (x.coveredSeconds / 3600).toFixed(3),
+            (x.vcpuSeconds / 3600).toFixed(3),
+            (x.memoryMiBSeconds / 3686400).toFixed(3),
+            (x.diskMiBSeconds / 3686400).toFixed(3),
+            (x.costMicro / 1e6).toFixed(6),
+          ]),
+        "等待两次完整采样，约需 30 秒",
+      );
+      break;
     case "history":
       table(
         "近期操作",
@@ -569,8 +636,8 @@ function details(d: VM) {
     }</dl>
  ${d.error ? `<p class="error">${esc(d.error)}</p>` : ""}
  <div class="buttons">${button("console", "串口控制台", d.id, "primary", "terminal")}
- ${button(d.autoRecover ? "disable-recovery" : "enable-recovery", d.autoRecover ? "关闭自动恢复" : "启用自动恢复", d.id)} ${d.state === "running" && d.accelerator ? button("migrate", "在线迁移", d.id) : ""} ${(on ? [d.state === "paused" ? "resume" : "pause", ...(d.state === "running" && d.accelerator ? ["shutdown"] : []), "restart", "stop"] : ["start", ...(d.image.endsWith(".iso") ? ["eject"] : []), "snapshot", ...(d.snapshot ? ["restore", "discard-snapshot"] : []), "delete"]).map((a) => button(a, actions[a]!, d.id, ["delete", "stop", "discard-snapshot"].includes(a) ? "danger" : "")).join("")}</div>
- <small>关机后可创建或恢复磁盘快照。快照仅包含实例盘，不包含独立卷。</small></div>`,
+ ${button(d.autoRecover ? "disable-recovery" : "enable-recovery", d.autoRecover ? "关闭自动恢复" : "启用自动恢复", d.id)} ${d.state === "running" && d.accelerator ? button("migrate", "在线迁移", d.id) : ""} ${(on ? [d.state === "paused" ? "resume" : "pause", ...(d.state === "running" && d.accelerator ? ["shutdown", "snapshot", ...(data.admin ? ["backup"] : [])] : []), "restart", "stop"] : ["start", ...(d.image.endsWith(".iso") ? ["eject"] : []), "snapshot", ...(d.snapshot ? ["restore", "discard-snapshot"] : []), "delete"]).map((a) => button(a, actions[a]!, d.id, ["delete", "stop", "discard-snapshot"].includes(a) ? "danger" : "")).join("")}</div>
+ <small>运行中的 x86 实例可创建系统盘快照，恢复需关机。备份和快照均不含独立卷。</small></div>`,
   );
 }
 async function updateConsole() {
@@ -642,7 +709,7 @@ async function act(op: string, id: string) {
   const result = await api<{ token?: string }>(path, del ? "DELETE" : "POST");
   modal.close();
   if (result.token) keyDialog(result.token);
-  else toast(actions[op] + "成功");
+  else toast(op === "shutdown" ? "已发送关机请求，请等待客机关闭" : actions[op] + "成功");
   await refresh();
 }
 async function safely(run: () => Promise<void>) {
@@ -687,6 +754,32 @@ document.addEventListener("click", (e) => {
       break;
     case "neighbor":
       if (d) createInstance("", d);
+      break;
+    case "newStack":
+      show(
+        "部署资源栈",
+        form(
+          "stackForm",
+          field("资源栈名称", "name") +
+            '<label>节点模板 · JSON<textarea name="nodes" required rows="9">' +
+            esc(
+              JSON.stringify(
+                [{ name: "worker", count: 2, image: "harbor.bin", network: "default", flavor: "t1.small" }],
+                null,
+                2,
+              ),
+            ) +
+            "</textarea></label><small>最多 16 台实例。部署中断时保留已创建的成员。</small>",
+          "部署",
+        ),
+      );
+      break;
+    case "removeStack":
+      if (confirm("永久删除资源栈 " + id + " 的全部成员和系统盘？请先关闭成员并解除挂载和关联。"))
+        void safely(async () => {
+          await api("stacks/" + project + "/" + id, "DELETE");
+          await refresh();
+        });
       break;
     case "newGroup":
       show(
@@ -760,7 +853,7 @@ document.addEventListener("click", (e) => {
         form(
           "volumeForm",
           field("硬盘名称", "name") +
-            field("容量 (MiB，最多 1024)", "diskMiB", "16", "number") +
+            field("容量 (MiB，最多 2097152)", "diskMiB", "16", "number") +
             '<label>计算节点<select required name="host">' +
             options(data.hosts.filter((h) => h.online).map((h) => h.name)) +
             "</select></label>",
@@ -777,11 +870,11 @@ document.addEventListener("click", (e) => {
         const choices = items.filter(
           (d) =>
             d.host === v.host &&
-            ["stopped", "error"].includes(d.state) &&
-            !volumes().some((vol) => vol.attachedTo === d.id),
+            (["stopped", "error"].includes(d.state) || (d.state === "running" && x86(d.image))) &&
+            volumes().filter((vol) => vol.attachedTo === d.id).length < (x86(d.image) ? 8 : 1),
         );
         if (!choices.length) {
-          toast("请先在该节点关机一台未挂载独立卷的实例");
+          toast("该节点没有可用的磁盘插槽");
           break;
         }
         show(
@@ -790,7 +883,7 @@ document.addEventListener("click", (e) => {
             "attachForm",
             '<input type="hidden" name="volume" value="' +
               esc(id) +
-              '"><label>关机实例<select required name="instance">' +
+              '"><label>目标实例<select required name="instance">' +
               choices.map((d) => '<option value="' + esc(d.id) + '">' + esc(d.name) + "</option>").join("") +
               "</select></label>",
             "挂载",
@@ -800,8 +893,11 @@ document.addEventListener("click", (e) => {
       }
       if (op === "dropVolume" && !confirm("永久删除硬盘 " + v.name + " 和全部数据？")) break;
       void safely(async () => {
-        if (op === "detach") await api("volumes/" + id + "/detach", "POST", { instance: v.attachedTo });
-        else await api("volumes/" + id, "DELETE");
+        if (op === "detach") {
+          const hot = items.find((d) => d.id === v.attachedTo)?.state === "running";
+          if (hot && !confirm("请确认已在客机内卸载文件系统，再在线分离磁盘。")) return;
+          await api("volumes/" + id + (hot ? "/hot-detach" : "/detach"), "POST", { instance: v.attachedTo });
+        } else await api("volumes/" + id, "DELETE");
         await refresh();
       });
       break;
@@ -935,12 +1031,23 @@ document.addEventListener("submit", (e) => {
         await api("instances/" + b.vm + "/associate", "POST", { ip: b.ip, group: b.group });
         modal.close();
         break;
+      case "stackForm":
+        await api("stacks", "POST", { project, name: b.name, nodes: JSON.parse(b.nodes!) });
+        modal.close();
+        toast("资源栈已部署");
+        break;
       case "volumeForm":
         await api("volumes", "POST", { project, ...b, diskMiB: Number(b.diskMiB) });
         modal.close();
         break;
       case "attachForm":
-        await api("volumes/" + b.volume + "/attach", "POST", { instance: b.instance });
+        await api(
+          "volumes/" +
+            b.volume +
+            (items.find((d) => d.id === b.instance)?.state === "running" ? "/hot-attach" : "/attach"),
+          "POST",
+          { instance: b.instance },
+        );
         modal.close();
         break;
       case "moveForm":

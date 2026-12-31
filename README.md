@@ -14,15 +14,16 @@ ShoalStack 是一个面向 Linux 实验环境的轻量云控制平台。使用 G
 [串口中的 Linux 启动和 uname 输出](docs/console.png) · [移动端实例列表](docs/mobile.png) · [图标预览](ShoalStack-Preview.png)
 
 ## 运行三层系统
+[使用 Debian 云镜像验证 SSH、DHCP 和持久化系统盘](docs/cloud-instance.md)
 
 本仓库采用 Git SHA-256 对象格式，请使用支持此格式的新版 Git（已验证 Git 2.56.1）。宿主要求为小端 Linux、Go 1.23 或更新版本、支持 C++20 的编译器、GNU Make、Bash、Node.js 22 和 npm。推荐以普通用户运行。首次编译前端需要访问 npm。本地演示使用 Unix 套接字和回环地址。
 
-三个项目放在同一目录。增量 PR 合并之前，以下命令可直接获取功能分支。合并后可省略各自的分支参数。
+将三个项目的 main 分支克隆到同一目录。
 
 ```bash
-git clone --branch feature/x86-and-data-disk https://github.com/sinxy-sai/MinnowVM.git
-git clone --branch feature/fabric-and-ingress https://github.com/sinxy-sai/ReefVirt.git
-git clone --branch feature/fabric-and-public-network https://github.com/sinxy-sai/ShoalStack.git
+git clone https://github.com/sinxy-sai/MinnowVM.git
+git clone https://github.com/sinxy-sai/ReefVirt.git
+git clone https://github.com/sinxy-sai/ShoalStack.git
 cd ShoalStack
 make demo
 ```
@@ -60,7 +61,7 @@ make linux
 | [ReefVirt](https://github.com/sinxy-sai/ReefVirt) | 每个节点管理一个私有 Unix 套接字、虚拟机定义、进程、端口、原始数据盘和离线快照 |
 | [MinnowVM](https://github.com/sinxy-sai/MinnowVM) | 自研 RV32IMA 解释器、UART、CLINT、磁盘和网卡，也可启动 QEMU x86_64 客机 |
 
-平台按镜像、可用运行槽位、空闲内存及磁盘过滤节点，再选择分配后内存占用比例最低的节点。节点状态并发读取，创建请求在单控制进程内串行预留资源。节点明确拒绝启动时尝试移除本次新建的定义，未得到确定回复时保留数据盘供核查，ReefVirt 拒绝移除活动实例。节点离线时仍可查看在线节点，平台暂停创建与快照操作，避免漏算配额。
+平台按镜像、可用运行槽位、空闲内存及磁盘过滤节点，再选择分配后内存占用比例最低的节点。节点状态并发读取，创建请求在单控制进程内串行预留资源。节点明确拒绝启动时尝试移除本次新建的定义，未得到确定回复时保留数据盘供核查，ReefVirt 拒绝移除活动实例。节点离线时仍可查看在线节点，平台保留已知的离线配额，清单不全时暂停创建，快照操作要求所有节点在线。
 
 每个定义占用一份项目实例和内存配额，关机后仍计入。每张快照占用一份完整的磁盘额度。宿主只为运行和暂停的实例保留计算容量。RV32 为 1 vCPU，t1.x86 为 2 vCPU。
 
@@ -75,7 +76,7 @@ bin/shoalstack -listen 127.0.0.1:3000 -state state/control \
 
 每个 `-host` 都应指向已运行的独立 ReefVirt 服务。两个服务可在一台机器上运行，使用不同的私有状态目录。虚拟网络默认限定在本地。启用共享交换网络后，同项目和同网络名的实例可跨节点互通。请为不同内容的镜像使用不同文件名。
 
-管理员可导入 4 B 至 64 MiB 的可信镜像、创建项目、生成或轮换项目令牌，也可删除已清空的非默认项目。项目令牌只在生成时展示一次，服务端只保存其摘要。控制台把当前令牌保存在当前标签页的 sessionStorage，退出登录时清除。节点镜像目录对项目共享。请勿在镜像中放置凭据。
+管理员可导入最大 64 MiB 的可信内核或最大 64 GiB 的系统盘镜像、创建项目、生成或轮换项目令牌，也可删除已清空的非默认项目。项目令牌只在生成时展示一次，服务端只保存其摘要。控制台把当前令牌保存在当前标签页的 sessionStorage，退出登录时清除。节点镜像目录对项目共享。请勿在镜像中放置凭据。
 
 ## HTTP API
 
@@ -111,11 +112,11 @@ SHOAL_TEST_LINUX=1 make integration
 
 `make test` 执行 TypeScript 构建、Go 静态检查、竞态检测，以及调度、配额并发、令牌轮换和失败回滚测试。`make integration` 使用临时状态目录和真实的下层进程，测试项目隔离、快照恢复、生命周期和串口。最后一条命令额外在 Linux 客机执行 `uname -a`。CI 固定到此次验收所用的两个下层提交。
 
-当前版本适用于可信实验环境。控制面通过本地 Unix 套接字访问代理，同一时间由一个进程负责写入。使用前请考虑以下限制。
+当前版本适用于可信实验环境。控制面通过本地 Unix 套接字或双向 TLS 访问代理，同一时间由一个进程负责写入。使用前请考虑以下限制。
 
 - 项目授权限制 API 访问。客机进程与服务以同一 Linux 用户运行，未针对恶意镜像加固。请勿直接暴露到公网。
-- 没有 OpenStack API、libvirt ABI 或 QEMU 参数兼容保证，暂未实现分布式存储。
-- 关机和重启会强制结束进程，快照仅保留实例盘。应用需在操作前完成写入。磁盘配额按逻辑容量统计，管理员需另行监控宿主机的物理剩余空间。
+- 没有 OpenStack API、libvirt ABI 或 QEMU 参数兼容保证，可接入已挂载的 NFS 或 CephFS 存储池。
+- stop 和 restart 会强制结束进程，x86 可使用 shutdown 请求正常关机，快照仅保留实例盘。应用需在操作前完成写入。磁盘配额按逻辑容量统计，管理员需另行监控宿主机的物理剩余空间。
 
 ### 节点与快照操作
 
@@ -127,10 +128,10 @@ SHOAL_TEST_LINUX=1 make integration
 
 节点传入 `-qemu /usr/bin/qemu-system-x86_64` 后可导入同名 .x86 内核与 .initrd，控制台会自动选择 2 核、256 MiB 的 t1.x86。用 MinnowVM 的 scripts/x86-images.sh 生成镜像到 state/images 后可用 `TEST_QEMU=/usr/bin/qemu-system-x86_64 make demo`。测试可另指定 `X86_IMAGES=/绝对路径/images` 并改用 make integration。x86 使用 QEMU 的 MMU、VirtIO 网卡与块设备，默认优先 KVM，失败回退 TCG。
 
-在「云硬盘」创建按节点存放的独立卷。仅同项目、同计算节点的关机实例可挂载或卸载，每台一块。卷按容量计入配额，独立保留，实例快照只保存实例盘。切换实例前须先让客机刷盘，再关机、卸载。
+在「云硬盘」创建按节点存放的独立卷。仅同项目、同节点的实例可挂载。RV32 限停机挂载一块，x86 最多八块并支持在线热插拔。卷按容量计入配额，独立保留，实例快照只保存实例盘。切换实例前须先让客机刷盘，再关机、卸载。
 
 - POST /api/v1/volumes 接受 `{"name":"data","project":"default","host":"reef-01","diskMiB":16}`。
-- POST /api/v1/volumes/{id}/attach 或 detach 接受 `{"instance":"vm-..."}`。
+- POST /api/v1/volumes/{id}/attach 、detach、hot-attach 或 hot-detach 接受 `{"instance":"vm-..."}`。
 - GET /api/v1/overview 返回 volumes。DELETE /api/v1/volumes/{id} 永久删除未挂载卷。
 
 ### 迁移、自动恢复和控制进程主备
@@ -218,3 +219,17 @@ DHCP 服务使用 `-dhcp-fabric /absolute/private/fabric` 接入本地 ReefVirt 
 ```
 
 协议支持 http 或 tcp。每 15 秒检查运行状态及 TCP 连通性，轮询健康后端。并发请求数或连接数达到运行台数乘 target 时启动一台已关机成员。连续四次低负载且高于 min 时摘除空闲 x86 成员并请求正常关机，操作冷却一分钟。仅管理明确登记的专用成员，不自动创建、删除或强制中断实例。ACPI 无响应时检查客机并人工完成关机。GET /api/v1/services 查看当前健康数和并发数。入口 TLS 由上游网关负责。
+
+## 用量账单与编排
+
+管理员 PUT /api/v1/rates 设置 `{"vcpuMicroPerHour":20000,"ramGiBMicroPerHour":5000,"diskGiBMicroPerHour":100}`。默认费率为零，单位由运营方约定，按百万分之一单位计。GET /api/v1/billing 读取当前费率与按项目、UTC 月份汇总的估算账单。每 15 秒按采样时的运行/暂停实例和分配的磁盘（含检查点和数据卷）计量。忽略清单不全及超过 45 秒的间隔。跨月区间归入结束月份。删除项目会清理对应账单，请先归档。此功能不扣款。
+
+POST /api/v1/stacks 按模板逐项部署，每个栈限制 16 台，节点可选用创建实例时的配置参数。示例
+
+```json
+{"project":"default","name":"batch","nodes":[
+  {"name":"worker","count":2,"image":"harbor.bin","network":"lan","flavor":"t1.small"}
+]}
+```
+
+GET /api/v1/stacks 查看状态和成员。创建前持久化成员 ID，出错保留已建资源，标记 partial 方便核对。请先解除浮动 IP、卸载数据卷并停止成员，再调用 DELETE /api/v1/stacks/default/batch 永久删除对应成员及其系统盘。不会按名称收编其他实例。
