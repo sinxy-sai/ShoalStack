@@ -86,10 +86,16 @@ func run() error {
 	endpoint := flag.String("etcd", "", "etcd v3 gateway URL")
 	namespace := flag.String("cluster", "default", "isolated registry name")
 	services := flag.String("services", "", "operator load balancer policy JSON")
+	placementFile := flag.String("placement", "", "placement and immutable image policy JSON")
 	external := flag.String("federation", "", "OAuth introspection and project grants JSON")
 	cert := flag.String("tls-cert", "", "HTTPS certificate chain")
 	key := flag.String("tls-key", "", "HTTPS private key")
 	flag.Parse()
+	if *placementFile != "" {
+		if e := s.readPolicy(*placementFile); e != nil {
+			return e
+		}
+	}
 	if (*cert == "") != (*key == "") {
 		return errors.New("require TLS certificate and key together")
 	}

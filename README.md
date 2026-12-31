@@ -257,3 +257,9 @@ GET /api/v1/stacks 查看状态和成员。创建前持久化成员 ID，出错�
 ```
 
 配置变更后重启控制器。异步任务使用提交时解析的身份，执行前再次核对过期时间和项目。保留本地管理凭据供应急使用。
+
+### 调度策略与镜像分发
+
+可用 -placement /private/placement.json 配置项目 vCPU 总额和按文件名固定的 SHA-256，例如 {"vcpuLimits":{"default":16},"images":{}}。项目按所有已分配实例的核数累计。启动请求支持 zone、avoidInstance、requireKVM 和 imageSHA256，严格匹配节点能力并避开指定实例所在宿主。管理端 POST /api/v1/replicas/os.raw 提交 source、target 和 sha256，从已注册源端流式复制，已固定的镜像可省略摘要。目的节点必须支持在发布前校验内容，复制不会覆盖同名文件。使用有版本号的文件名，配对内核和 initrd 需分别分发。
+
+使用支持 -local-dhcp 的节点时自动下发固定租约及网关和 DNS。使用 -lan-policy 的节点需要先配置受管子网。仅已声明能力的节点收取新字段，未开启这些特性的旧节点可继续使用默认创建流程。
