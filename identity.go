@@ -33,6 +33,7 @@ type event struct {
 	At      int64  `json:"at"`
 }
 type registry struct {
+	Users     []principal
 	Subnets   []subnet
 	Leases    []lease
 	Flavors   []flavor
