@@ -112,11 +112,12 @@ func (s *server) summary(v inventory, scope string) overview {
 		}
 	}
 	if scope != "" {
-		o.Volumes = slices.DeleteFunc(o.Volumes, func(v volume) bool { return v.Project != scope })
+		o.Hosts = slices.Clone(o.Hosts)
+		o.Volumes = slices.DeleteFunc(slices.Clone(o.Volumes), func(v volume) bool { return v.Project != scope })
 		o.Instances = slices.DeleteFunc(o.Instances, func(d instance) bool { return d.Project != scope })
 		// Expose image names, not other tenants' allocation counters.
 		for i, h := range o.Hosts {
-			o.Hosts[i] = host{Name: h.Name, Fabric: h.Fabric, Online: h.Online, LastSeen: h.LastSeen, Images: h.Images}
+			o.Hosts[i] = host{Name: h.Name, Fabric: h.Fabric, Online: h.Online, LastSeen: h.LastSeen, Images: slices.DeleteFunc(slices.Clone(h.Images), func(name string) bool { return !s.visibleImage(scope, name) || !s.eligibleCatalog(h) })}
 		}
 	}
 	return o
@@ -222,6 +223,7 @@ func (s *server) routes() http.Handler {
 	m.HandleFunc("GET /api/v1/services", s.handle)
 	m.HandleFunc("GET /api/v1/monitoring", s.handle)
 	m.HandleFunc("POST /api/v1/replicas/{name}", s.replicate)
+	m.HandleFunc("GET /api/v1/images", s.handle)
 	m.HandleFunc("PUT /api/v1/images/{host}/{name}", s.importImage)
 	for _, path := range []string{"GET /api/v1/users", "POST /api/v1/users", "DELETE /api/v1/users/{username}", "GET /api/v1/me", "GET /api/v1/subnets", "POST /api/v1/subnets", "DELETE /api/v1/subnets/{tenant}/{subnet}", "GET /api/v1/flavors", "POST /api/v1/flavors", "DELETE /api/v1/flavors/{flavor}", "POST /api/v1/security-groups", "DELETE /api/v1/security-groups/{tenant}/{group}", "POST /api/v1/floating-ips", "DELETE /api/v1/floating-ips/{ip}", "POST /api/v1/volumes", "POST /api/v1/volumes/{id}/{action}", "DELETE /api/v1/volumes/{id}", "GET /api/v1/overview", "POST /api/v1/projects", "POST /api/v1/projects/{project}/rotate",
 		"DELETE /api/v1/projects/{project}", "POST /api/v1/instances", "GET /api/v1/instances/{id}/metadata", "GET /api/v1/instances/{id}/console",
@@ -341,6 +343,9 @@ func (s *server) dispatch(r *http.Request, b []byte) (any, int, error) {
 	if strings.HasPrefix(r.URL.Path, "/api/v1/volumes") {
 		return s.volumeRoute(r, b, v, scope)
 	}
+	if r.Pattern == "GET /api/v1/images" {
+		return s.imageList(v, scope), 200, nil
+	}
 	if r.Pattern == "GET /api/v1/overview" {
 		return s.summary(v, scope), 200, nil
 	}
@@ -411,6 +416,9 @@ func (s *server) dispatch(r *http.Request, b []byte) (any, int, error) {
 		}
 		if !decode(b, &req) || req.Host == d.Host || s.sockets[req.Host] == "" {
 			return nil, 400, errors.New("invalid migration target")
+		}
+		if !slices.ContainsFunc(v.Hosts, func(n host) bool { return n.Name == req.Host && s.eligibleCatalog(n) }) {
+			return nil, 409, errors.New("incompatible catalog")
 		}
 		if !v.complete() || d.State != "running" || !x86(d.Image) || v.place(d.machine, req.Host) == "" || slices.ContainsFunc(v.Volumes, func(vol volume) bool { return vol.Attached == d.ID }) {
 			return nil, 409, errors.New("require running x86 without a volume and a compatible destination")

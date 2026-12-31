@@ -13,13 +13,13 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: sinxy-sai/MinnowVM
-          ref: e101c9084e94ea5111af0c8d2ebbd7ad4ac9edea
+          ref: 2a554c7272f80ec2671366eb2bc48c2fb75d17d5
           path: MinnowVM
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         with:
           repository: sinxy-sai/ReefVirt
-          ref: 731a48522aeb321902996a60ee13fd5a2bd3f928
+          ref: aa96e5156932b392d51ad98237841f2e5b83db8b
           path: ReefVirt
           persist-credentials: false
       - uses: actions/setup-node@v4
