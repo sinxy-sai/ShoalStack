@@ -179,3 +179,9 @@ SHOAL_TWO_NODES=1 SHOAL_FLOATING_IPS=127.0.0.2,127.0.0.3 \
 ```
 
 每 15 秒及请求时核对节点身份与清单，按可用容量放置。离线节点不参与调度，最近一次清单保留配额，首次启动时清单不齐会拒绝创建。单一控制器负责资源写入，勿在节点离线时手动改动资源。不会自动复制或疏散失联客机。
+
+## VPC 子网与 DHCP
+
+POST /api/v1/subnets 提交 `{"project":"default","vpc":"prod","name":"app","cidr":"192.168.8.0/24"}`，同 VPC 拒绝重叠地址。子网名在项目内唯一，创建 x86 实例时将 network 设为 app。GET /api/v1/subnets 查询子网与固定租约，删除空子网用 DELETE /api/v1/subnets/default/app。可指定 gateway 为首个主机地址及 dns IPv4 地址，需自行启用相应网关与 DNS 服务。
+
+DHCP 服务使用 `-dhcp-fabric /absolute/private/fabric` 接入本地 ReefVirt -fabric，按项目、网络及网卡地址返回固定租约。普通 TLS mesh 不会将远程广播转发到本地 fabric。客机需开启 DHCP。若创建响应丢失，会保留地址以防冲突，核实节点状态后再回收。
