@@ -222,7 +222,7 @@ DHCP 服务使用 `-dhcp-fabric /absolute/private/fabric` 接入本地 ReefVirt 
 
 ## 用量账单与编排
 
-管理员 PUT /api/v1/rates 设置 `{"vcpuMicroPerHour":20000,"ramGiBMicroPerHour":5000,"diskGiBMicroPerHour":100}`。默认费率为零，单位由运营方约定，按百万分之一单位计。GET /api/v1/billing 读取当前费率与按项目、UTC 月份汇总的估算账单。每 15 秒按采样时的运行/暂停实例和分配的磁盘（含检查点和数据卷）计量。忽略清单不全及超过 45 秒的间隔。跨月区间归入结束月份。删除项目会清理对应账单，请先归档。此功能不扣款。
+管理员 PUT /api/v1/rates 设置 `{"vcpuMicroPerHour":20000,"ramGiBMicroPerHour":5000,"diskGiBMicroPerHour":100}`。默认费率为零，单位由运营方约定，按百万分之一单位计。GET /api/v1/billing 读取当前费率与按项目、UTC 月份汇总的估算账单。每 15 秒按采样时的运行/暂停实例和分配的磁盘（含检查点和数据卷）计量。清单不全或间隔超过 45 秒时单列未计量时长，按 UTC 月界和调价时刻切分区间。删除项目后账单转入管理员归档。此功能不扣款。
 
 POST /api/v1/stacks 按模板逐项部署，每个栈限制 16 台，节点可选用创建实例时的配置参数。示例
 
@@ -269,3 +269,9 @@ GET /api/v1/stacks 查看状态和成员。创建前持久化成员 ID，出错�
 卸载卷后，向 /api/v1/volumes/{id}/{action} 发送 POST。grow 传 diskMiB，clone 与 snapshot 传新 name，move 传目标节点 target。快照计入项目磁盘额度，克隆后可以写入。move 需要同一共享池，配置中的节点名必须与状态目录末级一致。未收到最终确认时先检查两端归属，源端仍持有冻结卷时可用 cancel-move 与空对象解锁。
 
 新建资源栈在成员缺失时报告 degraded。向 PUT /api/v1/stacks/{project}/{name} 提交相同模板可补建缺失成员或续跑失败的计划，也允许在末尾追加实例。已有成员按 ID 保留，不会因模板差异而替换数据。旧版缺少成员摘要的栈不支持该更新。缩容和回滚仍需显式核实数据并操作。
+
+### 计量与告警集成
+
+GET /api/v1/billing 返回费率变动历史 tariffs 和各月未计量秒数 unmeteredSeconds。管理员可查看注销项目的 archives，重新创建同名项目不会获得旧记录。用量基于快照估计，不能精确还原采样间隔内的短时使用，不应直接用于扣款。
+
+管理员用 GET /api/v1/metrics 读取 Prometheus 文本格式的最新节点指标。聚合的客机 CPU 和网络数会随实例移出而减少。配置 -alert-webhook https://alerts.example.org/events 后会在告警触发和恢复时发送 JSON，SHOAL_ALERT_TOKEN 可指定接收端令牌。队列上限 128，每条最多三次投递，不跟随重定向，投递失败可从本地 alerts.ndjson 补采。

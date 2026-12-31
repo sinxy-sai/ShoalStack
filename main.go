@@ -86,6 +86,7 @@ func run() error {
 	endpoint := flag.String("etcd", "", "etcd v3 gateway URL")
 	namespace := flag.String("cluster", "default", "isolated registry name")
 	services := flag.String("services", "", "operator load balancer policy JSON")
+	webhook := flag.String("alert-webhook", "", "HTTPS endpoint for alert transitions")
 	placementFile := flag.String("placement", "", "placement and immutable image policy JSON")
 	external := flag.String("federation", "", "OAuth introspection and project grants JSON")
 	cert := flag.String("tls-cert", "", "HTTPS certificate chain")
@@ -161,6 +162,11 @@ func run() error {
 	}
 	if *services != "" {
 		if err := s.startServices(ctx, *services); err != nil {
+			return err
+		}
+	}
+	if *webhook != "" {
+		if err = s.webhook(ctx, *webhook); err != nil {
 			return err
 		}
 	}

@@ -15,7 +15,17 @@ type prices struct {
 	RAM  int64 `json:"ramGiBMicroPerHour"`
 	Disk int64 `json:"diskGiBMicroPerHour"`
 }
+type tariff struct {
+	At     int64  `json:"effectiveAt"`
+	Before prices `json:"previous"`
+	After  prices `json:"rates"`
+}
+type archive struct {
+	At   int64     `json:"archivedAt"`
+	Bill statement `json:"bill"`
+}
 type statement struct {
+	Gaps    int64  `json:"unmeteredSeconds"`
 	Project string `json:"project"`
 	Month   string `json:"month"`
 	Seconds int64  `json:"coveredSeconds"`
@@ -29,57 +39,77 @@ type statement struct {
 func (s *server) meter(v inventory, at int64) error {
 	prev := s.db.SampleAt
 	old := s.db.Bills
-	s.db.SampleAt = at
-	if !v.complete() {
-		s.db.SampleAt = 0
+	invalid := s.db.SampleInvalid
+	if at <= prev {
+		return nil
 	}
-	if prev > 0 && at > prev && at-prev <= 45 && v.complete() {
+	s.db.SampleAt = at
+	s.db.SampleInvalid = !v.complete()
+	start := prev
+	if prev > 0 {
 		bills := slices.Clone(old)
-		month := time.Unix(at, 0).UTC().Format("2006-01")
-		rates := s.db.Rates
-		for _, a := range s.db.Projects {
-			p := a.Project.Name
-			i := slices.IndexFunc(bills, func(x statement) bool { return x.Project == p && x.Month == month })
-			if i < 0 {
-				i = len(bills)
-				bills = append(bills, statement{Project: p, Month: month})
+		for start < at {
+			boundary := time.Unix(start, 0).UTC()
+			end := min(at, time.Date(boundary.Year(), boundary.Month()+1, 1, 0, 0, 0, 0, time.UTC).Unix())
+			month := boundary.Format("2006-01")
+			rates := s.db.Rates
+			for _, r := range s.db.Tariffs {
+				if r.At > start && r.At <= at {
+					end = min(end, r.At)
+					rates = r.Before
+					break
+				}
 			}
-			r := &bills[i]
-			seconds := at - prev
-			var cpu, mem, disk int64
-			for _, d := range v.Instances {
-				if d.Project != p {
+			for _, a := range s.db.Projects {
+				p := a.Project.Name
+				i := slices.IndexFunc(bills, func(x statement) bool { return x.Project == p && x.Month == month })
+				if i < 0 {
+					i = len(bills)
+					bills = append(bills, statement{Project: p, Month: month})
+				}
+				r := &bills[i]
+				seconds := end - start
+				if invalid || s.db.SampleInvalid || at-prev > 45 {
+					r.Gaps += seconds
 					continue
 				}
-				elapsed := min(seconds, max(int64(0), at-d.Created))
-				if d.State == "running" || d.State == "paused" {
-					run := min(elapsed, max(int64(0), at-d.Started))
-					cpu += int64(d.CPUs) * run
-					mem += int64(d.Memory) * run
-				}
-				disk += int64(d.Disk) * elapsed
-				if d.Snapshot {
+				var cpu, mem, disk int64
+				for _, d := range v.Instances {
+					if d.Project != p {
+						continue
+					}
+					elapsed := min(seconds, max(int64(0), end-d.Created))
+					if d.State == "running" || d.State == "paused" {
+						run := min(elapsed, max(int64(0), end-d.Started))
+						cpu += int64(d.CPUs) * run
+						mem += int64(d.Memory) * run
+					}
 					disk += int64(d.Disk) * elapsed
+					if d.Snapshot {
+						disk += int64(d.Disk) * elapsed
+					}
 				}
-			}
-			for _, vol := range v.Volumes {
-				if vol.Project == p {
-					disk += int64(vol.Disk) * seconds
+				for _, vol := range v.Volumes {
+					if vol.Project == p {
+						disk += int64(vol.Disk) * seconds
+					}
 				}
+				r.Seconds += seconds
+				r.CPU += cpu
+				r.RAM += mem
+				r.Disk += disk
+				units := r.Carry + cpu*1024*rates.CPU + mem*rates.RAM + disk*rates.Disk
+				r.Cost += units / (3600 * 1024)
+				r.Carry = units % (3600 * 1024)
 			}
-			r.Seconds += seconds
-			r.CPU += cpu
-			r.RAM += mem
-			r.Disk += disk
-			units := r.Carry + cpu*1024*rates.CPU + mem*rates.RAM + disk*rates.Disk
-			r.Cost += units / (3600 * 1024)
-			r.Carry = units % (3600 * 1024)
+			start = end
 		}
 		s.db.Bills = bills
 	}
 	if e := s.save(); e != nil {
 		s.db.Bills = old
 		s.db.SampleAt = prev
+		s.db.SampleInvalid = invalid
 		return e
 	}
 	return nil
@@ -94,14 +124,21 @@ func (s *server) billRoute(r *http.Request, b []byte, scope string) (any, int, e
 			return nil, 400, errors.New("invalid rate")
 		}
 		old := s.db.Rates
+		history := s.db.Tariffs
+		s.db.Tariffs = append(slices.Clone(history), tariff{time.Now().Unix(), old, rate})
 		s.db.Rates = rate
 		if err := s.save(); err != nil {
 			s.db.Rates = old
+			s.db.Tariffs = history
 			return nil, 500, err
 		}
 	}
 	rows := slices.DeleteFunc(slices.Clone(s.db.Bills), func(x statement) bool { return scope != "" && x.Project != scope })
-	return map[string]any{"rates": s.db.Rates, "statements": rows, "lastSample": s.db.SampleAt}, 200, nil
+	response := map[string]any{"rates": s.db.Rates, "statements": rows, "lastSample": s.db.SampleAt, "tariffs": slices.Clone(s.db.Tariffs)}
+	if scope == "" {
+		response["archives"] = slices.Clone(s.db.Archives)
+	}
+	return response, 200, nil
 }
 func (s *server) measure(v inventory, at int64) {
 	s.sample(v, at)

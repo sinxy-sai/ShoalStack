@@ -40,6 +40,9 @@ type telemetry struct {
 }
 
 func (s *server) appendLog(file string, v any) {
+	if file == "alerts" {
+		s.notify(v)
+	}
 	path := filepath.Join(s.dir, file+".ndjson")
 	if info, e := os.Stat(path); e == nil && info.Size() > 16<<20 {
 		if e = os.Rename(path, path+".1"); e != nil {

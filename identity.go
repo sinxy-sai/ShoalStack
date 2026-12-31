@@ -33,19 +33,22 @@ type event struct {
 	At      int64  `json:"at"`
 }
 type registry struct {
-	Tasks     []taskRecord
-	SampleAt  int64
-	Bills     []statement
-	Rates     prices
-	Stacks    []stack
-	Users     []principal
-	Subnets   []subnet
-	Leases    []lease
-	Flavors   []flavor
-	Groups    []securityGroup
-	Addresses []address
-	Projects  []account
-	Events    []event
+	SampleInvalid bool
+	Tariffs       []tariff
+	Archives      []archive
+	Tasks         []taskRecord
+	SampleAt      int64
+	Bills         []statement
+	Rates         prices
+	Stacks        []stack
+	Users         []principal
+	Subnets       []subnet
+	Leases        []lease
+	Flavors       []flavor
+	Groups        []securityGroup
+	Addresses     []address
+	Projects      []account
+	Events        []event
 }
 
 func random(n int) string {
