@@ -83,6 +83,7 @@ func run() error {
 	fabric := flag.String("dhcp-fabric", "", "private ReefVirt LAN directory")
 	endpoint := flag.String("etcd", "", "etcd v3 gateway URL")
 	namespace := flag.String("cluster", "default", "isolated registry name")
+	services := flag.String("services", "", "operator load balancer policy JSON")
 	flag.Parse()
 	if *remote != "" {
 		if err := s.register(*remote); err != nil {
@@ -129,6 +130,11 @@ func run() error {
 			return err
 		}
 		defer closeDHCP()
+	}
+	if *services != "" {
+		if err := s.startServices(ctx, *services); err != nil {
+			return err
+		}
 	}
 	go s.heartbeat(ctx)
 	httpd := http.Server{Addr: *addr, Handler: s.gate(s.handler()), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Minute, WriteTimeout: 31 * time.Minute, IdleTimeout: 60 * time.Second}
