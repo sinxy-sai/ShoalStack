@@ -17,6 +17,7 @@ import (
 )
 
 type server struct {
+	notices    chan []byte
 	placement  placementPolicy
 	federation *federation
 	writer     sync.Mutex
@@ -210,6 +211,7 @@ func (s *server) launchID(ctx context.Context, v inventory, c launchRequest, id 
 
 func (s *server) routes() http.Handler {
 	m := http.NewServeMux()
+	m.HandleFunc("GET /api/v1/metrics", s.metrics)
 	for _, pattern := range []string{"GET /api/v1/tasks", "GET /api/v1/tasks/{task}", "DELETE /api/v1/tasks/{task}"} {
 		m.HandleFunc(pattern, s.handle)
 	}
@@ -473,6 +475,12 @@ func (s *server) manage(ctx context.Context, name string, remove bool) (any, int
 			return nil, 409, errors.New("require complete inventory and an empty non-default project")
 		}
 		s.db.Projects = slices.Delete(s.db.Projects, i, i+1)
+		s.db.Archives = slices.Clone(old.Archives)
+		for _, row := range old.Bills {
+			if row.Project == name {
+				s.db.Archives = append(s.db.Archives, archive{time.Now().Unix(), row})
+			}
+		}
 		s.db.Bills = slices.DeleteFunc(slices.Clone(old.Bills), func(x statement) bool { return x.Project == name })
 		s.db.Events = slices.DeleteFunc(slices.Clone(old.Events), func(e event) bool { return e.Project == name })
 	} else {
