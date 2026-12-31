@@ -46,20 +46,21 @@ type instance struct {
 	Rx       uint64 `json:"rxBytes"`
 }
 type host struct {
-	Faults    []string `json:"faults,omitempty"`
-	LastSeen  int64    `json:"lastSeen,omitempty"`
-	reserved  []instance
-	held      []volume
-	Fabric    string   `json:"fabric,omitempty"`
-	Name      string   `json:"name"`
-	Online    bool     `json:"online"`
-	Memory    int      `json:"memoryMiB"`
-	UsedRAM   int      `json:"usedMiB"`
-	Slots     int      `json:"slots"`
-	UsedSlots int      `json:"usedSlots"`
-	Storage   int      `json:"storageMiB"`
-	UsedDisk  int      `json:"usedDiskMiB"`
-	Images    []string `json:"images"`
+	Maintenance bool     `json:"maintenance,omitempty"`
+	Faults      []string `json:"faults,omitempty"`
+	LastSeen    int64    `json:"lastSeen,omitempty"`
+	reserved    []instance
+	held        []volume
+	Fabric      string   `json:"fabric,omitempty"`
+	Name        string   `json:"name"`
+	Online      bool     `json:"online"`
+	Memory      int      `json:"memoryMiB"`
+	UsedRAM     int      `json:"usedMiB"`
+	Slots       int      `json:"slots"`
+	UsedSlots   int      `json:"usedSlots"`
+	Storage     int      `json:"storageMiB"`
+	UsedDisk    int      `json:"usedDiskMiB"`
+	Images      []string `json:"images"`
 }
 type report struct {
 	Volumes []volume `json:"volumes"`
@@ -194,7 +195,7 @@ func (v inventory) place(m machine, requested string) string {
 		if requested != "" && requested != h.Name {
 			continue
 		}
-		if !h.Online || len(h.Faults) > 0 || !v.compatible(m, h) || h.Slots <= h.UsedSlots || h.Memory-h.UsedRAM < m.Memory || h.Storage-h.UsedDisk < m.Disk {
+		if !h.Online || h.Maintenance || len(h.Faults) > 0 || !v.compatible(m, h) || h.Slots <= h.UsedSlots || h.Memory-h.UsedRAM < m.Memory || h.Storage-h.UsedDisk < m.Disk {
 			continue
 		}
 		privateDisk := requested != "" && (strings.HasSuffix(m.Image, ".qcow2") || strings.HasSuffix(m.Image, ".raw")) && slices.ContainsFunc(v.Instances, func(x instance) bool { return x.ID == m.ID && x.ID != "" })

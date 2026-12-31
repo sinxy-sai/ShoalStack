@@ -198,9 +198,11 @@ func (p *service) plan(v inventory, now time.Time) (instance, string) {
 	return instance{}, ""
 }
 func (s *server) reconcile(ctx context.Context) {
+	s.writer.Lock()
 	s.mu.Lock()
 	if s.store != nil && s.store.transaction(nil) != nil {
 		s.mu.Unlock()
+		s.writer.Unlock()
 		return
 	}
 	v := s.scan(ctx)
@@ -220,6 +222,7 @@ func (s *server) reconcile(ctx context.Context) {
 		}
 	}
 	s.mu.Unlock()
+	s.writer.Unlock()
 	var wg sync.WaitGroup
 	for _, p := range s.services {
 		for _, m := range p.Members {

@@ -81,6 +81,7 @@ func run() error {
 	})
 	remote := flag.String("nodes", "", "JSON registry of remote management endpoints")
 	fabric := flag.String("dhcp-fabric", "", "private ReefVirt LAN directory")
+	fence := flag.Bool("fence", false, "send etcd ownership revision to enrolled hosts")
 	endpoint := flag.String("etcd", "", "etcd v3 gateway URL")
 	namespace := flag.String("cluster", "default", "isolated registry name")
 	services := flag.String("services", "", "operator load balancer policy JSON")
@@ -121,7 +122,15 @@ func run() error {
 		defer s.store.close()
 		go s.store.maintain(ctx, cancel)
 	}
+	if *fence {
+		if err = s.fenceAgents(); err != nil {
+			return err
+		}
+	}
 	if err = s.load(); err != nil {
+		return err
+	}
+	if err = s.recoverTasks(); err != nil {
 		return err
 	}
 	if *fabric != "" {

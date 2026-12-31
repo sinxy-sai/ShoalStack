@@ -18,6 +18,7 @@ import (
 
 type kv map[string]any
 type store struct {
+	epoch                       string
 	url                         string
 	client                      *http.Client
 	lease, owner, leader, state string
@@ -80,12 +81,16 @@ func (k *store) acquire(ctx context.Context, wait bool) error {
 			return errors.New("missing lease")
 		}
 		k.lease = lease.ID
-		var r struct{ Succeeded bool }
+		var r struct {
+			Succeeded bool
+			Header    struct{ Revision string }
+		}
 		e := k.post(ctx, "kv/txn", kv{"compare": []kv{{"target": "VERSION", "key": k.leader, "version": "0"}}, "success": []kv{{"request_put": kv{"key": k.leader, "value": k.owner, "lease": k.lease}}}}, &r)
 		if e != nil {
 			return e
 		}
 		if r.Succeeded {
+			k.epoch = r.Header.Revision
 			return nil
 		}
 		k.close()
@@ -165,4 +170,29 @@ func (s *server) gate(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// A lease ID is opaque, but the transaction creating the leader key has
+// a monotonically increasing revision within one etcd cluster.
+type epochTransport struct {
+	base  http.RoundTripper
+	store *store
+}
+
+func (e epochTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method != "GET" && r.Method != "HEAD" && e.store.transaction(nil) != nil {
+		return nil, errors.New("inactive controller")
+	}
+	req := r.Clone(r.Context())
+	req.Header.Set("X-Shoal-Epoch", e.store.epoch)
+	return e.base.RoundTrip(req)
+}
+func (s *server) fenceAgents() error {
+	if s.store == nil || s.store.epoch == "" || s.store.epoch == "0" {
+		return errors.New("-fence requires an acquired etcd revision")
+	}
+	for _, a := range s.agents {
+		a.http.Transport = epochTransport{a.http.Transport, s.store}
+	}
+	return nil
 }
