@@ -31,3 +31,8 @@ recovery: stack
 quorum: web/dist/app.js
 	@command -v etcd >/dev/null
 	SHOAL_TEST_ETCD_BINARY=etcd go test -race -count=1 -run '^TestEtcdQuorum$$' -v .
+
+.PHONY: encrypted-recovery
+encrypted-recovery:
+	@command -v restic >/dev/null
+	SHOAL_TEST_RESTIC=1 $(MAKE) recovery

@@ -93,9 +93,15 @@ func TestColdRecovery(t *testing.T) {
 	archive("verify", backup)
 	restored := filepath.Join(root, "new")
 	archive("restore", backup, restored)
+	oldControl := s.dir
 	s = &server{dir: t.TempDir()}
 	if e = s.registryCopy(file, ""); e != nil {
 		t.Fatal(e)
+	}
+	if os.Getenv("SHOAL_TEST_RESTIC") == "1" {
+		control, copyPath := testRestic(t, root, oldControl, original)
+		s = &server{dir: control}
+		restored = copyPath
 	}
 	if e = s.load(); e != nil {
 		t.Fatal(e)
