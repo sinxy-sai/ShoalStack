@@ -211,6 +211,7 @@ func (s *server) launchID(ctx context.Context, v inventory, c launchRequest, id 
 
 func (s *server) routes() http.Handler {
 	m := http.NewServeMux()
+	m.HandleFunc("POST /api/v1/hosts/{node}/{mode}", s.handle)
 	m.HandleFunc("GET /api/v1/metrics", s.metrics)
 	for _, pattern := range []string{"GET /api/v1/tasks", "GET /api/v1/tasks/{task}", "DELETE /api/v1/tasks/{task}"} {
 		m.HandleFunc(pattern, s.handle)
@@ -279,6 +280,9 @@ func (s *server) dispatch(r *http.Request, b []byte) (any, int, error) {
 	scope := who.Project
 	if !ok {
 		return nil, 401, errors.New("invalid access token")
+	}
+	if r.Pattern == "POST /api/v1/hosts/{node}/{mode}" {
+		return s.maintenance(r, who)
 	}
 	if r.Pattern == "GET /api/v1/services" {
 		return s.serviceStatus(scope), 200, nil

@@ -117,7 +117,7 @@ func (a agent) call(ctx context.Context, method, path string, input, output any)
 	if err != nil {
 		return err
 	}
-	if path == "domains" && method == "POST" {
+	if method == "POST" && (path == "domains" || strings.HasSuffix(path, "/backup") || strings.HasSuffix(path, "/migrate")) {
 		client := *a.http
 		client.Timeout = 20 * time.Minute
 		a.http = &client
