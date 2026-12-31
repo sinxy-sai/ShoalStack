@@ -89,7 +89,14 @@ func (s *server) maintenance(r *http.Request, who user) (any, int, error) {
 			if moved[d.ID] || slices.ContainsFunc(v.Instances, func(x instance) bool { return x.ID == d.ID && x.Host != id }) {
 				return nil, 503, errors.New("verify ownership before continuing")
 			}
-			plan := v.destination(d, v.Hosts[i])
+			eligible := v
+			eligible.Hosts = slices.Clone(v.Hosts)
+			for index, h := range eligible.Hosts {
+				if !s.eligibleCatalog(h) {
+					eligible.Hosts[index].Maintenance = true
+				}
+			}
+			plan := eligible.destination(d, v.Hosts[i])
 			if plan.To == "" {
 				result.Remaining = append(result.Remaining, plan)
 				continue

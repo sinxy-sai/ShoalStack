@@ -9,8 +9,10 @@ import (
 )
 
 type placementPolicy struct {
-	CPU     map[string]int    `json:"vcpuLimits"`
-	Digests map[string]string `json:"images"`
+	Visibility map[string][]string `json:"visibility"`
+	Catalog    string              `json:"catalogSHA256"`
+	CPU        map[string]int      `json:"vcpuLimits"`
+	Digests    map[string]string   `json:"images"`
 }
 
 func (s *server) readPolicy(path string) error {
@@ -32,6 +34,19 @@ func (s *server) readPolicy(path string) error {
 			return errors.New("invalid image pin")
 		}
 	}
+	if p.Catalog != "" && !validDigest(p.Catalog) {
+		return errors.New("invalid catalog digest")
+	}
+	for image, projects := range p.Visibility {
+		if !imageName.MatchString(image) {
+			return errors.New("invalid image grant")
+		}
+		for _, id := range projects {
+			if !slug.MatchString(id) {
+				return errors.New("invalid image project")
+			}
+		}
+	}
 	s.placement = p
 	return nil
 }
@@ -40,6 +55,9 @@ func validDigest(s string) bool {
 	return e == nil && len(b) == 32 && hex.EncodeToString(b) == s
 }
 func (s *server) candidates(v, quota inventory, m *machine, c launchRequest) (inventory, error) {
+	if !s.visibleImage(m.Project, m.Image) {
+		return v, errors.New("unavailable project image")
+	}
 	used := 0
 	for _, d := range quota.Instances {
 		if d.Project == m.Project {
@@ -61,7 +79,7 @@ func (s *server) candidates(v, quota inventory, m *machine, c launchRequest) (in
 		return v, errors.New("KVM requires x86")
 	}
 	v.Hosts = slices.DeleteFunc(slices.Clone(v.Hosts), func(h host) bool {
-		if c.Zone != "" && c.Zone != h.Zone || c.RequireKVM && !h.KVM || m.ImageDigest != "" && !h.DigestCheck {
+		if !s.eligibleCatalog(h) || c.Zone != "" && c.Zone != h.Zone || c.RequireKVM && !h.KVM || m.ImageDigest != "" && !h.DigestCheck {
 			return true
 		}
 		if c.Avoid != "" {
