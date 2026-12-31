@@ -163,3 +163,9 @@ SHOAL_TWO_NODES=1 SHOAL_FLOATING_IPS=127.0.0.2,127.0.0.3 \
 更新 ReefVirt 及 MinnowVM 后，管理员可在镜像页上传有版本号的可信独立磁盘（例如 ubuntu-2404-v1.qcow2、.raw）或 .iso，单文件上限 64 GiB。同名文件不会覆盖，在目标节点逐一上传并比对返回的 SHA-256。内核文件上限仍为 64 MiB。安装完成后停机 POST /api/v1/instances/{id}/eject。
 
 在镜像页新增规格，或由管理员 POST /api/v1/flavors 提交 `{"name":"standard.x86","cpus":4,"memoryMiB":8192,"diskMiB":102400}`。GET 同路径查看，DELETE /api/v1/flavors/standard.x86 删除自定义规格，不改变已创建实例。请相应提高项目及节点容量。
+
+## NoCloud 与 SSH
+
+创建 x86 实例时可填 sshKey（单行 OpenSSH 公钥）、userData（例如以 #cloud-config 开头的 YAML）、networkConfig（可选的 cloud-init 网络配置）和 uefi（布尔值）。需节点安装 genisoimage 和支持 NoCloud 的云镜像。种子光盘会向客机提供实例 ID、主机名、公钥和初始化数据。默认在第二张网卡使用 DHCP，可配合浮动 IP 映射 SSH 端口。严禁上传私钥。项目令牌可访问 GET /api/v1/instances/{id}/metadata，返回非敏感字段。客机从本地光盘读取元数据，无需开放跨租户 HTTP 接口。
+
+新版 ReefVirt 还支持 POST 实例操作 shutdown（请求关机）、guest-ping、guest-os、guest-network。查询客机需节点和客机启用代理。

@@ -88,6 +88,8 @@ const actions: Record<string, string> = {
   "volume-detach": "卸载硬盘",
   "volume-delete": "删除硬盘",
   start: "启动",
+  shutdown: "正常关机",
+  eject: "弹出光盘",
   stop: "强制关机",
   pause: "暂停",
   resume: "继续",
@@ -507,7 +509,11 @@ function createInstance(image: string, neighbor?: VM) {
   <label>实例规格<select required id="flavor" name="flavor"></select></label>` +
         `<label>计算节点<select id="node" name="host"></select></label>` +
         field("虚拟网络", "network", neighbor?.network ?? "default").replace("<input", "<input list='nets'") +
-        `<datalist id="nets">${options(nets)}</datalist>
+        `<details id="cloudInit"><summary>初始化与启动（x86）</summary>
+ <label>SSH 公钥<textarea name="sshKey" placeholder="ssh-ed25519 …"></textarea></label>
+ <label>Cloud-init 用户数据<textarea name="userData" placeholder="#cloud-config"></textarea></label>
+ <label>固件<select name="uefi"><option value="">BIOS</option><option value="yes">UEFI</option></select></label>
+ </details><datalist id="nets">${options(nets)}</datalist>
   <small>同一项目和网络下，配置了共享交换网络的节点可以互通。仅运行你信任的镜像。</small>`,
       "创建并启动",
     ),
@@ -522,6 +528,7 @@ function createInstance(image: string, neighbor?: VM) {
   }
   if (image) source.value = image;
   function choices() {
+    $("cloudInit").hidden = !x86(source.value);
     $("flavor").innerHTML = data.flavors
       .filter((f) => f.name.endsWith(".x86") === x86(source.value))
       .map(
@@ -562,7 +569,7 @@ function details(d: VM) {
     }</dl>
  ${d.error ? `<p class="error">${esc(d.error)}</p>` : ""}
  <div class="buttons">${button("console", "串口控制台", d.id, "primary", "terminal")}
- ${button(d.autoRecover ? "disable-recovery" : "enable-recovery", d.autoRecover ? "关闭自动恢复" : "启用自动恢复", d.id)} ${d.state === "running" && d.accelerator ? button("migrate", "在线迁移", d.id) : ""} ${(on ? [d.state === "paused" ? "resume" : "pause", "restart", "stop"] : ["start", "snapshot", ...(d.snapshot ? ["restore", "discard-snapshot"] : []), "delete"]).map((a) => button(a, actions[a]!, d.id, ["delete", "stop", "discard-snapshot"].includes(a) ? "danger" : "")).join("")}</div>
+ ${button(d.autoRecover ? "disable-recovery" : "enable-recovery", d.autoRecover ? "关闭自动恢复" : "启用自动恢复", d.id)} ${d.state === "running" && d.accelerator ? button("migrate", "在线迁移", d.id) : ""} ${(on ? [d.state === "paused" ? "resume" : "pause", ...(d.state === "running" && d.accelerator ? ["shutdown"] : []), "restart", "stop"] : ["start", ...(d.image.endsWith(".iso") ? ["eject"] : []), "snapshot", ...(d.snapshot ? ["restore", "discard-snapshot"] : []), "delete"]).map((a) => button(a, actions[a]!, d.id, ["delete", "stop", "discard-snapshot"].includes(a) ? "danger" : "")).join("")}</div>
  <small>关机后可创建或恢复磁盘快照。快照仅包含实例盘，不包含独立卷。</small></div>`,
   );
 }
@@ -942,7 +949,12 @@ document.addEventListener("submit", (e) => {
         toast("已迁移至 " + b.host);
         break;
       case "instanceForm":
-        await api("instances", "POST", { project, ...b });
+        const { sshKey, userData, uefi, ...common } = b;
+        await api("instances", "POST", {
+          project,
+          ...common,
+          ...(x86(b.image!) ? { sshKey: sshKey?.trim(), userData, uefi: uefi === "yes" } : {}),
+        });
         modal.close();
         page = "instances";
         filter.value = "";
