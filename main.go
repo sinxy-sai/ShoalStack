@@ -80,6 +80,7 @@ func run() error {
 		return nil
 	})
 	remote := flag.String("nodes", "", "JSON registry of remote management endpoints")
+	fabric := flag.String("dhcp-fabric", "", "private ReefVirt LAN directory")
 	flag.Parse()
 	if *remote != "" {
 		if err := s.register(*remote); err != nil {
@@ -108,6 +109,13 @@ func run() error {
 	}
 	if err = s.load(); err != nil {
 		return err
+	}
+	if *fabric != "" {
+		closeDHCP, err := s.startDHCP(*fabric)
+		if err != nil {
+			return err
+		}
+		defer closeDHCP()
 	}
 	go s.heartbeat(ctx)
 	httpd := http.Server{Addr: *addr, Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Minute, WriteTimeout: 31 * time.Minute, IdleTimeout: 60 * time.Second}
