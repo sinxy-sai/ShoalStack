@@ -89,6 +89,9 @@ func (v inventory) reservedInventory() (inventory, bool) {
 		return v, false
 	}
 	for _, h := range v.Hosts {
+		if len(h.Faults) > 0 {
+			return v, false
+		}
 		if !h.Online {
 			if h.LastSeen == 0 {
 				return v, false
@@ -108,7 +111,11 @@ func (s *server) heartbeat(ctx context.Context) {
 			return
 		case <-tick.C:
 			s.mu.Lock()
-			s.measure(s.scan(ctx), time.Now().Unix())
+			v := s.scan(ctx)
+			if s.store == nil || s.store.transaction(nil) == nil {
+				s.reclaim(ctx, v)
+				s.measure(v, time.Now().Unix())
+			}
 			s.mu.Unlock()
 		}
 	}

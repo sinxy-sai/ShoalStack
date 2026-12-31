@@ -11,7 +11,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -44,7 +46,8 @@ type instance struct {
 	Rx       uint64 `json:"rxBytes"`
 }
 type host struct {
-	LastSeen  int64 `json:"lastSeen,omitempty"`
+	Faults    []string `json:"faults,omitempty"`
+	LastSeen  int64    `json:"lastSeen,omitempty"`
 	reserved  []instance
 	held      []volume
 	Fabric    string   `json:"fabric,omitempty"`
@@ -177,7 +180,7 @@ func (s *server) scan(ctx context.Context) inventory {
 }
 func (v inventory) complete() bool {
 	for _, h := range v.Hosts {
-		if !h.Online {
+		if !h.Online || len(h.Faults) > 0 {
 			return false
 		}
 	}
@@ -191,17 +194,17 @@ func (v inventory) place(m machine, requested string) string {
 		if requested != "" && requested != h.Name {
 			continue
 		}
-		if !h.Online || h.Slots <= h.UsedSlots || h.Memory-h.UsedRAM < m.Memory || h.Storage-h.UsedDisk < m.Disk {
+		if !h.Online || len(h.Faults) > 0 || !v.compatible(m, h) || h.Slots <= h.UsedSlots || h.Memory-h.UsedRAM < m.Memory || h.Storage-h.UsedDisk < m.Disk {
 			continue
 		}
-		for _, img := range h.Images {
-			if img == m.Image {
-				ratio := float64(h.UsedRAM+m.Memory) / float64(h.Memory)
-				if ratio < score {
-					score = ratio
-					best = h.Name
-				}
-			}
+		privateDisk := requested != "" && (strings.HasSuffix(m.Image, ".qcow2") || strings.HasSuffix(m.Image, ".raw")) && slices.ContainsFunc(v.Instances, func(x instance) bool { return x.ID == m.ID && x.ID != "" })
+		if !privateDisk && !slices.Contains(h.Images, m.Image) {
+			continue
+		}
+		ratio := float64(h.UsedRAM+m.Memory) / float64(h.Memory)
+		if ratio < score {
+			score = ratio
+			best = h.Name
 		}
 	}
 	return best

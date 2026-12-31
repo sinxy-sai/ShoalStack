@@ -21,6 +21,7 @@ type subnet struct {
 	DNS     string `json:"dns,omitempty"`
 }
 type lease struct {
+	Pending string `json:"pendingHost,omitempty"`
 	Project string `json:"project"`
 	Network string `json:"network"`
 	ID      string `json:"id"`
@@ -91,7 +92,8 @@ func (s *server) subnets(r *http.Request, b []byte, scope string) (any, int, err
 	}
 	return n, status, nil
 }
-func (s *server) reserve(m *machine) error {
+func (s *server) reserve(m *machine) error { return s.reserveOn(m, "") }
+func (s *server) reserveOn(m *machine, dest string) error {
 	for _, n := range s.db.Subnets {
 		if n.Project != m.Project || n.Name != m.Network {
 			continue
@@ -119,7 +121,7 @@ func (s *server) reserve(m *machine) error {
 				m.Seed.NetworkConfig += fmt.Sprintf("  lan:\n    match:\n      macaddress: '%s'\n    dhcp4: true\n", mac)
 			}
 			old := s.db.Leases
-			s.db.Leases = append(slices.Clone(old), lease{m.Project, m.Network, m.ID, a.String(), mac})
+			s.db.Leases = append(slices.Clone(old), lease{dest, m.Project, m.Network, m.ID, a.String(), mac})
 			if e := s.save(); e != nil {
 				s.db.Leases = old
 				return e
