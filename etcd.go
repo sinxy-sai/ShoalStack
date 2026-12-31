@@ -9,23 +9,50 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
 type kv map[string]any
 type store struct {
 	epoch                       string
-	url                         string
+	urls                        []string
+	current                     atomic.Uint32
+	staging                     sync.Mutex
 	client                      *http.Client
 	lease, owner, leader, state string
 }
 
 func encoded(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 func openStore(addr, ns string) (*store, error) {
+	addrs := strings.Split(addr, ",")
+	if len(addrs) > 5 {
+		return nil, errors.New("too many endpoints")
+	}
+	var primary *store
+	for _, endpoint := range addrs {
+		peer, e := singleStore(endpoint, ns)
+		if e != nil {
+			return nil, e
+		}
+		if primary == nil {
+			primary = peer
+			continue
+		}
+		if strings.HasPrefix(addrs[0], "https:") != strings.HasPrefix(endpoint, "https:") {
+			return nil, errors.New("mixed etcd transports")
+		}
+		primary.urls = append(primary.urls, endpoint)
+	}
+	return primary, nil
+}
+func singleStore(addr, ns string) (*store, error) {
 	u, e := url.Parse(addr)
 	if e != nil || u.User != nil || u.Host == "" || !slug.MatchString(ns) || u.RawQuery != "" || u.Fragment != "" || u.Path != "" {
 		return nil, errors.New("invalid etcd endpoint or namespace")
@@ -49,14 +76,35 @@ func openStore(addr, ns string) (*store, error) {
 		return nil, errors.New("remote etcd requires HTTPS")
 	}
 	prefix := "/shoal/" + ns + "/"
-	return &store{url: addr, owner: encoded(random(32)), leader: encoded(prefix + "leader"), state: encoded(prefix + "state"), client: &http.Client{Transport: tr, Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return &store{urls: []string{addr}, owner: encoded(random(32)), leader: encoded(prefix + "leader"), state: encoded(prefix + "state"), client: &http.Client{Transport: tr, Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 func (k *store) post(ctx context.Context, path string, in, out any) error {
 	b, e := json.Marshal(in)
 	if e != nil {
 		return e
 	}
-	req, e := http.NewRequestWithContext(ctx, "POST", k.url+"/v3/"+path, bytes.NewReader(b))
+	start := int(k.current.Load())
+	for offset := range k.urls {
+		idx := (start + offset) % len(k.urls)
+		e = k.send(ctx, k.urls[idx], path, b, out)
+		if e == nil {
+			k.current.Store(uint32(idx))
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		k.current.CompareAndSwap(uint32(start), uint32((idx+1)%len(k.urls)))
+		var op *net.OpError
+		// A sent mutation can succeed even if its reply was lost.
+		if path != "kv/range" && path != "lease/keepalive" && (!errors.As(e, &op) || op.Op != "dial") {
+			break
+		}
+	}
+	return e
+}
+func (k *store) send(ctx context.Context, addr, path string, b []byte, out any) error {
+	req, e := http.NewRequestWithContext(ctx, "POST", addr+"/v3/"+path, bytes.NewReader(b))
 	if e != nil {
 		return e
 	}
@@ -132,9 +180,9 @@ func (k *store) maintain(ctx context.Context, stop context.CancelFunc) {
 		}
 	}
 }
-func (k *store) read() ([]byte, error) {
+func (k *store) readKey(key string) ([]byte, error) {
 	var r struct{ KVs []struct{ Value string } }
-	if e := k.post(context.Background(), "kv/range", kv{"key": k.state}, &r); e != nil {
+	if e := k.post(context.Background(), "kv/range", kv{"key": key}, &r); e != nil {
 		return nil, e
 	}
 	if len(r.KVs) == 0 {
@@ -144,10 +192,10 @@ func (k *store) read() ([]byte, error) {
 }
 
 // A delayed controller cannot overwrite newer state after lease expiry.
-func (k *store) transaction(data []byte) error {
+func (k *store) put(key string, data []byte) error {
 	ops := []kv{}
 	if data != nil {
-		ops = append(ops, kv{"request_put": kv{"key": k.state, "value": encoded(string(data))}})
+		ops = append(ops, kv{"request_put": kv{"key": key, "value": encoded(string(data))}})
 	}
 	var reply struct{ Succeeded bool }
 	e := k.post(context.Background(), "kv/txn", kv{"compare": []kv{{"key": k.leader, "target": "VALUE", "value": k.owner}}, "success": ops}, &reply)
